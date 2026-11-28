@@ -547,7 +547,7 @@ test("hearth: --accept-author pays one named entry by its corrected author, show
     // THE PLAN SHOWS THE EVIDENCE, AND READS BACK
     const text = renderPlan(rows, { date: "2026-11-14", quest: HQ });
     assert.match(text, / {2}hearth:hoard · hoarder · gh:60 · 10 · owed · by hoard-house on 2026-11-13\n/);
-    assert.ok(text.includes(`      ACCEPTED by --accept-author: the author line, none at the merge, reads "hoard-house" since commit ${correction} "hoard's Hearth entry: its title and author as front matter"`));
+    assert.ok(text.includes(`      ACCEPTED by --accept-author: the author line reads "hoard-house" since commit ${correction} "hoard's Hearth entry: its title and author as front matter"; before that commit it read nothing`));
     assert.ok(text.includes("      that commit, as Git records it (unverified: the acceptance is the hand's): by Wright <wright@example.invalid> on 2026-11-13T20:00:00Z; in hearth.md it also changed other lines (+"));
     const parsed = parseQuestPlan(text);
     assert.equal(planDiffers(parsed, rows, "2026-11-14"), null);
@@ -576,6 +576,39 @@ test("hearth: --accept-author pays one named entry by its corrected author, show
     const none = plan(new Set(["hearth:lone-wolf"])).find((r) => r.ref === "hearth:lone-wolf");
     assert.deepEqual([none.owed, none.why], [false, "accepted by --accept-author, but no commit after its merge changed its author line: nothing to accept"]);
     assert.ok(fix);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// THE LEAD'S FIX AT 19347fef: with two corrections after the merge, "before" is the line just before the correcting commit (the first
+// correction's), never claimed as the merge's
+test("hearth: two corrections after the merge: the second is the correcting commit, and its before is the first's line, not the merge's", () => {
+  const dir = tempDir("quest-hearth-twice-");
+  try {
+    const g = (args, at, who = ["t", "t@t"]) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-C", dir, ...args],
+      { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at, GIT_AUTHOR_NAME: who[0], GIT_AUTHOR_EMAIL: who[1], GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    const put = (path, text) => { mkdirSync(join(dir, path, ".."), { recursive: true }); writeFileSync(join(dir, path), text); };
+    const H = "PROJECTS/household-hearths/twice";
+    g(["init", "-q", "-b", "main"], "2026-11-13T10:00:00Z");
+    put(`${H}/hearth.html`, "<hearth-house></hearth-house>\n");
+    put(`${H}/hearth.md`, "| author |\n|---|\n| twice-house |\n\nTwice.\n");
+    g(["add", "."]); g(["commit", "-q", "-m", "twice: our Hearth (#20)"], "2026-11-13T10:00:00Z");
+    put(`${H}/hearth.md`, "---\nauthor: wolf-den\n---\n\nTwice.\n");
+    g(["add", "."]); g(["commit", "-q", "-m", "twice: a first correction (wrong house)"], "2026-11-13T11:00:00Z", ["Someone", "someone@example.invalid"]);
+    const first = g(["rev-parse", "HEAD"], "2026-11-13T11:00:00Z").trim();
+    put(`${H}/hearth.md`, "---\nauthor: twice-house\n---\n\nTwice.\n");
+    g(["add", "."]); g(["commit", "-q", "-m", "twice: the second correction"], "2026-11-13T12:00:00Z", ["Wright", "wright@example.invalid"]);
+    const second = g(["rev-parse", "HEAD"], "2026-11-13T12:00:00Z").trim();
+    const [twice] = hearthEntries(dir, HSOURCE);
+    assert.equal(twice.author, null, "no author at the merge");
+    assert.equal(twice.later.commit, second, "the newest commit to change the line is the correcting one");
+    assert.notEqual(twice.later.commit, first);
+    assert.deepEqual([twice.later.before, twice.later.author, twice.later.only_author_line], ["wolf-den", "twice-house", true], "before is its parent's line: the first correction's");
+    const houseOf = housesFromRoll({ "twice-house": { residents: ["twicer"] } }, { keyOf: () => "gh:70", hasRoom: (h) => h === "twicer", date: "2026-11-14" });
+    const rows = planQuestPays({ items: hearthItems([twice], { source: HSOURCE }), quest: HQ, terms: HTERMS, houseOf, isMeep: () => false, lineOf: hLineOf, date: "2026-11-14",
+      accepted: new Set(["hearth:twice"]) });
+    const text = renderPlan(rows, { date: "2026-11-14", quest: HQ });
+    assert.ok(text.includes(`ACCEPTED by --accept-author: the author line reads "twice-house" since commit ${second} "twice: the second correction"; before that commit it read "wolf-den"`), text);
+    assert.doesNotMatch(text, /at the merge/, "the line before the correcting commit is never called the merge's");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

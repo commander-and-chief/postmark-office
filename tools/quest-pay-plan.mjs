@@ -298,7 +298,9 @@ const firstLineOf = (body) => String(body ?? "").split(/\r?\n/).map((l) => l.tri
 const HEADER_RE = /^quest pay plan for ([a-z0-9][a-z0-9-]*) — (\d+) (?:piece\(s\) of feedback|Hearth entr\(ies\)) qualify, (\d+) already paid, (\d+) pay nothing, (\d+) owed \((\d+) stamps\), dated (\d{4}-\d{2}-\d{2})$/;
 const ROW = (r) => `  ${r.ref} · ${r.handle ?? "-"} · ${r.household ?? "-"} · ${r.n} · ${r.why} · by ${r.author} on ${r.date}\n      ${r.source === "letter" ? `a letter to the postmaster: ${r.link}` : r.source === "hearth" ? `a Hearth entry: ${r.link}, merged in ${r.via}` : r.link}\n      "${r.first}"${r.accepted ? ACCEPTED(r.accepted) : ""}`;
 // an accepted correction, as the hand reads it before the apply (POS-1265): the commit Git records, never verified here
-const ACCEPTED = (c) => `\n      ACCEPTED by --accept-author: the author line, ${c.before ? `"${c.before}"` : "none"} at the merge, reads "${c.author}" since commit ${c.commit} "${c.subject}"`
+// (before and after are the correcting commit's own: its first parent's line and its line, never the merge's, which another
+// correction may lie between; the lead's FIX at 19347fef)
+const ACCEPTED = (c) => `\n      ACCEPTED by --accept-author: the author line reads "${c.author}" since commit ${c.commit} "${c.subject}"; before that commit it read ${c.before ? `"${c.before}"` : "nothing"}`
   + `\n      that commit, as Git records it (unverified: the acceptance is the hand's): by ${c.git_author} on ${c.git_date}; in hearth.md ${c.only_author_line ? "it changed only the author line" : "it also changed other lines"} (+${c.added} -${c.removed})`;
 const OWED_RE = /^ {2}((?:comment|letter|hearth):\S+) · (\S+) · (\S+) · (\d+) · owed · by (\S+) on (\d{4}-\d{2}-\d{2})$/;
 const alreadyPaid = (r) => !r.owed && r.why.startsWith("already paid");
@@ -485,7 +487,8 @@ export function hearthEntries(town, source, { run = (...a) => git(town, ...a) } 
  * THE COMMIT THAT CORRECTED THE AUTHOR LINE (POS-1265): of the first-parent commits after the merge that touched the entry's
  * hearth.md, the newest whose author line differs from its first parent's, which is the one that set the line it reads now. A
  * later commit that touched the file without changing the author line (a copyedit) is not it. Returns { commit (full sha),
- * subject, author (after), before, git_author, git_date (as Git records them: NOT verified, evidence for the hand only),
+ * subject, author (the line after it), before (the line just before it, at its first parent: not the merge's, when an earlier
+ * correction lies between), git_author, git_date (as Git records them: NOT verified, evidence for the hand only),
  * only_author_line (whether the commit changed nothing else in hearth.md), added, removed (its line counts in hearth.md) }, or null.
  */
 function authorCorrection(run, folder, merge) {
