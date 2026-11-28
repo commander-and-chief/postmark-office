@@ -17,6 +17,7 @@ UAT is **prod-shaped on purpose**: the repo's own unit files, paths, ports and s
 | Node | v22 | Node 22 at `/usr/bin/node`; each unit's PATH puts it first. The meeps' `/usr/local/bin/node` (v25) isn't touched. |
 | the store | `world2_dev` (the live record) | `world2_uat`: last night's prod dump, restored and scrubbed (`store-restore-scrub.sh`, `scrub.sql`), read with UAT's own read-only AWS key |
 | what it pushes to | GitHub's town, world and notary | local bare stubs in `/srv/uat-stubs` (`stubs.sh`); no GitHub token on it |
+| what its ingest reads | GitHub's town and world | the same stubs: `stubs.sh` points the four `/srv/world2-lab/ingest-clones/*` at them, and each unit's `uat.conf` sets `W2_TOWN_URL` and `W2_WORLD_URL`, so a first clone and the blessed tag lookup read them too. On 11-28 the four still had prod's origin, and UAT's clearing ingested prod's live town (CORE-165). |
 | how it's reached | its public address | **a Cloudflare tunnel** (`tunnel.sh`): uat.postmark.town to nginx on 127.0.0.1:8480, behind Access. No public port, DNS record or certificate on the box. |
 | units | all | prod's set minus what reaches real people, money or the meeps: the payment watches, the earpiece, the media sweep, the backup, the shadow, the tmp janitor (it deletes *meepo's* `/tmp` files) |
 | clock | crossings at 00:00 and 12:00 UTC | the same: the crossing is town law, and its clock is part of what's tested |
