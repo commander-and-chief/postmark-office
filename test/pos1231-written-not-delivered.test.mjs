@@ -16,7 +16,7 @@ import { fixtureTown, putValues } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
 import * as store from "../src/town-index-store.mjs";
-import { excerpt, deliveryOf, WRITTEN_NOT_DELIVERED } from "../src/queries.mjs";
+import { excerpt, deliveryOf, WRITTEN_NOT_DELIVERED, CROSSING_FROM_NOW } from "../src/queries.mjs";
 import { nextCrossingAt } from "../src/crossings.mjs";
 
 const WRITTEN = "2026-11-20T14:58:40.000Z";   // the writer's publish: the misleading "delivered_at" an outbox row used to show
@@ -58,6 +58,7 @@ test("BY ID, before the ferry: written, NOT delivered, with the expected crossin
   assert.match(l.delivery.note, /not yet delivered/);
   assert.equal(l.delivery.expected_crossing, nextCrossingAt(Date.now()), "the crossing it is expected to sail on: the existing pure forecast, the writer's own pending view's");
   assert.equal(l.delivery.as_of, await store.townIndexAsOf(api), "said as of the index read, because it may have sailed since");
+  assert.equal(l.delivery.crossing_note, CROSSING_FROM_NOW, "and says the forecast is from now while the state is the indexed copy's");
   assert.equal(l.body, BODY_A, "the body is untouched");
   assert.equal(l.whole.sha256, sha(BODY_A), "and the whole-body proof is unchanged");
 });
@@ -108,6 +109,40 @@ test("the shared whole-letter answer carries it for BOTH doors: one composition,
   assert.equal(a.delivery.delivered, false);
   assert.equal(a.whole.chars, [...BODY_A].length);
   assert.equal(await store.letterAnswer(api, "no-such-letter"), null, "a missing letter is still null");
+});
+
+test("STALE COPY, CURRENT FORECAST: the delivery state is the indexed copy's and does not move; the forecast is from now and does; the answer says the letter may already have sailed", () => {
+  const row = { id: "x", from_h: "a", to_h: "b", date: "2026-11-20", thread: null, box: "outbox", delivered_at: WRITTEN, json: JSON.stringify({ body: "Hi." }) };
+  const copyAsOf = "indexedcopysha";
+  const atIndexRead = deliveryOf(row, { asOf: copyAsOf, now: Date.parse("2026-11-20T15:00:00Z") });   // the crossing the copy was read before
+  const nextDay = deliveryOf(row, { asOf: copyAsOf, now: Date.parse("2026-11-21T01:00:00Z") });      // a crossing has sailed since: the copy is the same, the clock is not
+  assert.equal(atIndexRead.delivery.expected_crossing, "2026-11-21T00:00:00.000Z");
+  assert.equal(nextDay.delivery.expected_crossing, "2026-11-21T12:00:00.000Z", "the forecast follows the clock: it is the existing pure forecast, from now");
+  for (const said of [atIndexRead, nextDay]) {
+    assert.equal(said.delivery.delivered, false, "the state is the indexed copy's, whatever the clock says");
+    assert.equal(said.delivery.as_of, copyAsOf, "and it says which copy");
+    assert.equal(said.written_at, WRITTEN);
+    assert.equal(said.delivery.crossing_note, CROSSING_FROM_NOW);
+  }
+  assert.match(CROSSING_FROM_NOW, /from now/);
+  assert.match(CROSSING_FROM_NOW, /indexed copy/);
+  assert.match(CROSSING_FROM_NOW, /may already have sailed/);
+});
+
+test("the DECLARATIONS agree with the output: the contract rows and the list_mail card name written_at, delivery, the by-id forecast and its qualifier, and no longer call delivered_at 'the crossing that delivered it'", async () => {
+  const { readFileSync } = await import("node:fs");
+  const root = new URL("..", import.meta.url);
+  const contract = readFileSync(new URL("CONTRACT.md", root), "utf8");
+  const mail = contract.split("\n").find((l) => l.startsWith("| `GET /mail/{handle}"));
+  const byId = contract.split("\n").find((l) => l.startsWith("| `GET /letters/{id}`"));
+  for (const w of ["written_at", "delivery", "Written is not delivered", "ordering key is unchanged", "falling back to `date`"]) assert.ok(mail.includes(w), `CONTRACT mail row names ${w}`);
+  for (const w of ["written_at", "expected_crossing", "as_of", "from now", "may already have sailed", "No index-history query"]) assert.ok(byId.includes(w), `CONTRACT letter row names ${w}`);
+  const card = (await import("../src/mcp.mjs")).TOOLS.find((t) => t.name === "list_mail").description;
+  const roster = readFileSync(new URL("docs/MCP-ROSTER.md", root), "utf8");
+  for (const text of [card, roster]) {
+    for (const w of ["written_at", "delivery", "expected_crossing", "as_of", "may already have sailed", "written is not delivered", "falling back to date"]) assert.ok(text.includes(w), `names ${w}`);
+    assert.ok(!text.includes("the crossing that delivered it"), "the old, false definition is gone");
+  }
 });
 
 test("the DTO itself: an outbox row never claims a delivery; an inbox or box-less row is unchanged; unknown stays null", () => {

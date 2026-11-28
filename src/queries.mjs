@@ -192,6 +192,8 @@ export const excerpt = (row) => ({
 //   · any other box (older rows with none): unchanged; nothing is claimed that the row does not say.
 // Totals still count the published letters (the box's whole); this changes what a row SAYS, not which rows are counted or whose box holds them.
 export const WRITTEN_NOT_DELIVERED = "written and published to the sender's outbox, not yet delivered: the ferry takes it to the recipient's inbox at the next crossing";
+// The by-id forecast is the next scheduled crossing FROM NOW; the delivery state is the INDEXED COPY's (`as_of`). A crossing may have sailed between the two.
+export const CROSSING_FROM_NOW = "expected_crossing is the next scheduled crossing from now, while this delivery state is the indexed copy's (as_of): the letter may already have sailed since, on an earlier crossing";
 const stampOf = (row) => row.box === "outbox"
   ? { delivered_at: null, written_at: row.delivered_at ?? null, delivery: { state: "written", delivered: false, note: WRITTEN_NOT_DELIVERED } }
   : { delivered_at: row.delivered_at ?? null };
@@ -204,7 +206,7 @@ const stampOf = (row) => row.box === "outbox"
  */
 export function deliveryOf(row, { asOf = null, now = Date.now() } = {}) {
   if (row?.box !== "outbox") return null;
-  return { ...stampOf(row), delivery: { state: "written", delivered: false, note: WRITTEN_NOT_DELIVERED, expected_crossing: nextCrossingAt(now), as_of: asOf ?? null } };
+  return { ...stampOf(row), delivery: { state: "written", delivered: false, note: WRITTEN_NOT_DELIVERED, expected_crossing: nextCrossingAt(now), crossing_note: CROSSING_FROM_NOW, as_of: asOf ?? null } };
 }
 
 // A resident is a town office (postmaster/illuminator etc.) when their
