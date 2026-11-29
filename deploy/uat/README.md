@@ -56,6 +56,8 @@ sudo bash deploy/uat/tunnel.sh <the tunnel-token file> # the connector; the toke
 
 At each freeze: carry the frozen release, run `store-restore-scrub.sh` (a fresh scrubbed copy), and rerun `units.sh` (the unit files ride the release).
 
+**On a box set up before CORE-165's ingest fix (2026-11-28), run `stubs.sh` once before `units.sh`.** `units.sh` alone points the blessed tag lookup at the stub while an existing ingest checkout still fetches its GitHub origin, and nothing refuses that pair; `stubs.sh` repoints the checkouts first.
+
 **The notary is masked on UAT, on purpose.** Its job is to push a certified snapshot off-box, and nothing from UAT pushes off-box (Wright, CORE-165, 2026-11-24). Its first runs failed only because UAT had no notary checkout, and the fix is not to give it one. Leave it masked.
 
 ## Checked before UAT is trusted
