@@ -657,3 +657,27 @@ test("TEXT PIN (weak): the env template carries no comment on PUBLIC_BASE's own 
   assert.match(env, /^PUBLIC_BASE=https:\/\/uat\.postmark\.town\/api$/m, "the value's own line ends at the value");
   assert.match(read("README.md"), /https:\/\/uat\.postmark\.town\/api\/oauth\/github\/callback/);
 });
+
+// ── THE INGEST CHECKOUTS READ UAT'S STUBS (CORE-165, 2026-11-28) ─────────────────────────────────────────────────
+// On 11-28 the four /srv/world2-lab/ingest-clones/* still had prod's GitHub origin, so UAT's clearing ingested
+// prod's live town; and the last guard, reading remotes with root's git, got "dubious ownership" for uat's clones,
+// printed no github.com, and passed. The executed half is test/world2-refresh-clone-history.test.mjs (W2_*_URL).
+test("TEXT PIN (weak): every UAT unit's uat.conf points W2_TOWN_URL and W2_WORLD_URL at stubs stubs.sh seeds", () => {
+  const units = read("units.sh"), stubs = read("stubs.sh");
+  assert.match(stubs, /^S=\/srv\/uat-stubs$/m);
+  for (const [v, name] of [["W2_TOWN_URL", "postmark"], ["W2_WORLD_URL", "postmark-world"]]) {
+    assert.ok(units.includes(`echo "Environment=${v}=/srv/uat-stubs/${name}.git"`), `units.sh sets ${v} to the ${name} stub`);
+    assert.match(stubs, new RegExp(`^seed ${name} https://github\.com/postmark-town/${name}\.git `, "m"), `stubs.sh seeds ${name}`);
+  }
+});
+
+test("TEXT PIN (weak): stubs.sh points all four ingest checkouts at their stubs, guards them, and reads every remote as uat", () => {
+  const sh = read("stubs.sh");
+  for (const [c, s] of [["town", "postmark"], ["town-index", "postmark"], ["world", "postmark-world"], ["world-blessed", "postmark-world"]]) {
+    assert.match(sh, new RegExp(`^ingest ${c} ${s}$`, "m"), `ingest ${c} -> ${s}`);
+    assert.ok(sh.includes(`"$INGEST/${c}"`), `the last guard reads ${c}`);
+  }
+  const bare = sh.split("\n").filter((l) => !l.trim().startsWith("#") && /\bgit -C\b/.test(l) && !/sudo -u uat git -C/.test(l));
+  assert.deepEqual(bare, [], "no remote read with root's git: it refuses a uat-owned repo and answers nothing");
+  assert.match(sh, /r="\$\(sudo -u uat git -C "\$p" remote -v\)" \|\| uat_die/, "an unreadable remote list is a refusal, not a pass");
+});
