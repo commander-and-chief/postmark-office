@@ -689,5 +689,8 @@ test("TEXT PIN (weak): the site refresh bakes UAT's town: stubs.sh repoints and 
   assert.ok(sh.includes('"$INGEST/world-blessed" "$SITE_TOWN"; do'), "the last guard reads the site's town checkout");
   assert.ok(units.includes('if [ "$u" = postmark-site-refresh.service ]; then echo "Environment=TOWN_REMOTE=/srv/uat-stubs/postmark.git"; fi'),
     "TOWN_REMOTE goes to the site refresh alone");
-  assert.ok(!/Environment=WORLD_REMOTE=/.test(units), "WORLD_REMOTE is not set: the site's npm world install has no override, and a stub pin would not install");
+  assert.ok(!/WORLD_REMOTE=/.test(units), "WORLD_REMOTE is not set, quoted or not: the site's npm world install has no override, and a stub pin would not install");
+  // the arm that lets the guard skip a site checkout not cloned yet: without it a fresh box (stubs.sh before the first
+  // site refresh) refuses "cannot read its remotes" (Truey on #1271, finding A: dropping it stayed green)
+  assert.ok(sh.includes('case "$p" in "$INGEST"/*|"$SITE_TOWN") [ -d "$p/.git" ] || continue ;; esac'), "the guard skips a site checkout not cloned yet");
 });
