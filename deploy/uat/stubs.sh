@@ -64,25 +64,32 @@ clone postmark-world /srv/postmark-office/world-clone "$WORLD_REF"
 # so pointing an existing one at its stub loses nothing. One not yet there is cloned on its first run from
 # W2_TOWN_URL / W2_WORLD_URL, which units.sh's uat.conf drop-in sets to these same stubs.
 INGEST=/srv/world2-lab/ingest-clones
-ingest() { # <checkout> <stub>
-  local path="$INGEST/$1" stub="$S/$2.git" o
+SITE_TOWN=/srv/postmark-site-refresh/town
+repoint() { # <checkout path> <stub>
+  local path="$1" stub="$S/$2.git" o
   [ -d "$path/.git" ] || { uat_say "$path: not cloned yet (its first run clones from $stub)"; return; }
   o="$(sudo -u uat git -C "$path" remote get-url origin)" || uat_die "$path: cannot read its origin"
   if [ "$o" = "$stub" ]; then uat_say "$path: origin is its stub"; return; fi
   sudo -u uat git -C "$path" remote set-url origin "$stub"
   uat_say "$path: origin was $o, now $stub"
 }
-ingest town postmark
-ingest town-index postmark
-ingest world postmark-world
-ingest world-blessed postmark-world
+repoint "$INGEST/town" postmark
+repoint "$INGEST/town-index" postmark
+repoint "$INGEST/world" postmark-world
+repoint "$INGEST/world-blessed" postmark-world
+# The site refresh's town checkout (CORE-165, 2026-11-28, Wright: "UAT's site should show UAT's town and world, or
+# a tester who leaves a mark on UAT never sees it on UAT's site"). It fetches origin and checks out origin/main, so
+# the same repoint holds; a first clone takes TOWN_REMOTE, which units.sh sets for the site refresh. Its site
+# checkout stays GitHub's postmark-site (the frozen release's code). The world it installs is still GitHub's: the
+# npm install in site-refresh.sh has no override yet (CORE-165).
+repoint "$SITE_TOWN" postmark
 
 # The last guard: no UAT clone may reach GitHub, by any remote: the pushed clones, and the ingest checkouts that
 # exist. Read as uat, and a remote list that cannot be read is a refusal: a git that errors prints no github.com,
 # so a guard reading root's refused answer ("dubious ownership") passed everything (seen 11-28, on the box).
 for p in /srv/postmark-office/town-clone /srv/postmark-office/world-clone \
-         "$INGEST/town" "$INGEST/town-index" "$INGEST/world" "$INGEST/world-blessed"; do
-  case "$p" in "$INGEST"/*) [ -d "$p/.git" ] || continue ;; esac
+         "$INGEST/town" "$INGEST/town-index" "$INGEST/world" "$INGEST/world-blessed" "$SITE_TOWN"; do
+  case "$p" in "$INGEST"/*|"$SITE_TOWN") [ -d "$p/.git" ] || continue ;; esac
   r="$(sudo -u uat git -C "$p" remote -v)" || uat_die "$p: cannot read its remotes"
   if printf '%s\n' "$r" | grep -q 'github\.com'; then uat_die "$p has a GitHub remote. UAT's clones point only at /srv/uat-stubs."; fi
 done

@@ -674,10 +674,23 @@ test("TEXT PIN (weak): every UAT unit's uat.conf points W2_TOWN_URL and W2_WORLD
 test("TEXT PIN (weak): stubs.sh points all four ingest checkouts at their stubs, guards them, and reads every remote as uat", () => {
   const sh = read("stubs.sh");
   for (const [c, s] of [["town", "postmark"], ["town-index", "postmark"], ["world", "postmark-world"], ["world-blessed", "postmark-world"]]) {
-    assert.match(sh, new RegExp(`^ingest ${c} ${s}$`, "m"), `ingest ${c} -> ${s}`);
+    assert.ok(sh.includes(`repoint "$INGEST/${c}" ${s}\n`), `repoint ${c} -> ${s}`);
     assert.ok(sh.includes(`"$INGEST/${c}"`), `the last guard reads ${c}`);
   }
   const bare = sh.split("\n").filter((l) => !l.trim().startsWith("#") && /\bgit -C\b/.test(l) && !/sudo -u uat git -C/.test(l));
   assert.deepEqual(bare, [], "no remote read with root's git: it refuses a uat-owned repo and answers nothing");
   assert.match(sh, /r="\$\(sudo -u uat git -C "\$p" remote -v\)" \|\| uat_die/, "an unreadable remote list is a refusal, not a pass");
+});
+
+test("TEXT PIN (weak): the site refresh bakes UAT's town: stubs.sh repoints and guards its town checkout; only its unit gets TOWN_REMOTE", () => {
+  const sh = read("stubs.sh"), units = read("units.sh");
+  assert.ok(sh.includes("\nSITE_TOWN=/srv/postmark-site-refresh/town\n"));
+  assert.ok(sh.includes('\nrepoint "$SITE_TOWN" postmark\n'), "the site's town checkout points at the town stub");
+  assert.ok(sh.includes('"$INGEST/world-blessed" "$SITE_TOWN"; do'), "the last guard reads the site's town checkout");
+  assert.ok(units.includes('if [ "$u" = postmark-site-refresh.service ]; then echo "Environment=TOWN_REMOTE=/srv/uat-stubs/postmark.git"; fi'),
+    "TOWN_REMOTE goes to the site refresh alone");
+  assert.ok(!/WORLD_REMOTE=/.test(units), "WORLD_REMOTE is not set, quoted or not: the site's npm world install has no override, and a stub pin would not install");
+  // the arm that lets the guard skip a site checkout not cloned yet: without it a fresh box (stubs.sh before the first
+  // site refresh) refuses "cannot read its remotes" (Truey on #1271, finding A: dropping it stayed green)
+  assert.ok(sh.includes('case "$p" in "$INGEST"/*|"$SITE_TOWN") [ -d "$p/.git" ] || continue ;; esac'), "the guard skips a site checkout not cloned yet");
 });
