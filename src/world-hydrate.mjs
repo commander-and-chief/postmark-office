@@ -105,7 +105,7 @@ const gateRefuse = (gate, input, detail) => { GATES.push({ gate, input, status: 
 // a refusal into an outage.
 const requiredGates = () => {
   // the blessing the World pins could not hold (Truey's R1): the world-tools gate refuses it by name, before anything is read
-  if (BLESSING_STOP) gateRefuse("world-tools", WORLD, `the blessing could not be held (${BLESSING_STOP.message})`);
+  if (BLESSING_STOP) gateRefuse("world-tools", WORLD, `the blessing ${BLESSING_STOP.file} could not be held to its own ref's commit (the [world-tool] line above names both)`);
   if (!existsSync(join(WORLD, "WORLD", "marks")))
     gateRefuse("world-clone", WORLD, `not a world checkout — no WORLD/marks under ${WORLD}`);
   gatePresent("world-clone", WORLD, "WORLD/marks present");
