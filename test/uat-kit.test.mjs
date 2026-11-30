@@ -671,6 +671,35 @@ test("TEXT PIN (weak): every UAT unit's uat.conf points W2_TOWN_URL and W2_WORLD
   }
 });
 
+// CORE-205, 2026-11-30: town-rig's stubs were made by a plain `git init --bare`, so HEAD named master, a branch the stub
+// never has. `git ls-remote <stub>` then lists no HEAD, npm's git fetch crashes ("Cannot read properties of undefined
+// (reading 'sha')"), and the site refresh's WORLD_PACKAGE install failed. EXECUTED: a bare repo made the old way lists no
+// HEAD (the control: the bug, reproduced), and the command stubs.sh runs makes it list main's tip. TEXT PIN: seed runs
+// that command on a new stub AND on an existing one (a box seeded before the fix is repaired by a re-run).
+const HAS_GIT = spawnSync("git", ["--version"], { encoding: "utf8" }).status === 0;
+test("stubs.sh: a stub's HEAD names main, so ls-remote lists HEAD and npm can fetch from it (CORE-205)", { skip: HAS_GIT ? false : "needs git on PATH" }, () => {
+  const sh = read("stubs.sh");
+  const m = /^\s*head_main\(\) \{ sudo -u uat (git -C "\$bare" symbolic-ref HEAD refs\/heads\/main); \}$/m.exec(sh);
+  assert.ok(m, "stubs.sh defines head_main as the symbolic-ref of HEAD to main");
+  const seed = /^seed\(\) \{[\s\S]*?^\}$/m.exec(sh)?.[0] ?? "";
+  assert.match(seed, /if \[ -d "\$bare" \]; then head_main;/, "an existing stub gets HEAD -> main too");
+  assert.match(seed, /fetch -q --tags[^\n]*\n\s*head_main\n/, "a new stub gets HEAD -> main after its fetch");
+  const g = (cwd, ...a) => spawnSync("git", a, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" } });
+  const src = join(SCRATCH, "stub-src"), bare = join(SCRATCH, "stub.git");
+  assert.equal(g(SCRATCH, "-c", "init.defaultBranch=main", "init", "-q", src).status, 0);
+  writeFileSync(join(src, "a.txt"), "a\n");
+  assert.equal(g(src, "add", "a.txt").status, 0);
+  assert.equal(g(src, "commit", "-qm", "a").status, 0);
+  assert.equal(g(SCRATCH, "-c", "init.defaultBranch=master", "init", "-q", "--bare", bare).status, 0);
+  assert.equal(g(bare, "fetch", "-q", src, "+refs/heads/*:refs/heads/*").status, 0);
+  assert.equal(g(SCRATCH, "ls-remote", bare, "HEAD").stdout.trim(), "", "control: the old way, ls-remote lists no HEAD");
+  const cmd = m[1].split(" ");   // git -C "$bare" <the rest>: the rest runs here, in the bare repo
+  assert.deepEqual(cmd.slice(0, 3), ["git", "-C", '"$bare"']);
+  assert.equal(g(SCRATCH, "-C", bare, ...cmd.slice(3)).status, 0, `ran stubs.sh's own: ${m[1]}`);
+  const tip = g(src, "rev-parse", "HEAD").stdout.trim();
+  assert.match(g(SCRATCH, "ls-remote", bare, "HEAD").stdout, new RegExp(`^${tip}\\s+HEAD$`, "m"), "ls-remote lists HEAD at main's tip");
+});
+
 test("TEXT PIN (weak): stubs.sh points all four ingest checkouts at their stubs, guards them, and reads every remote as uat", () => {
   const sh = read("stubs.sh");
   for (const [c, s] of [["town", "postmark"], ["town-index", "postmark"], ["world", "postmark-world"], ["world-blessed", "postmark-world"]]) {
