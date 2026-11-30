@@ -54,7 +54,7 @@ import {
 } from "./world-store.mjs";
 import { createGraphRows, graphTablesOf, graphCounts, writeRowsFile } from "./world-graph-rows.mjs";
 import { blessed } from "./world-branches.mjs";
-import { importWorldTool } from "./world-tool.mjs"; // POS-1078: marks-fold runs from the office's pinned copy
+import { importWorldToolAt } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule
 import { readReleaseStamp } from "./release.mjs";
 import { classFieldOf, classNodeNameOf, dialsOfClassNode, kindFieldOf, standingOf } from "./world-grants.mjs"; // the kind rung: one answer for both forms (LOGOS v2, O1)
 import { truth, whole } from "./holding-law.mjs"; // a record's true/false and whole number, in the spellings the parser leaves them
@@ -186,9 +186,9 @@ const TOOLS_DIR = join(TREE, "tools");
 // index read the tree by one set of rules or they are indexing different worlds.
 let fold, geom;
 try {
-  // POS-1078 /a: the office's PINNED marks-fold, checked against the tree at the sha; a copy that differs refuses this
-  // gate by name below (the World's sentence: "is not the copy the office pinned … this step stops").
-  fold = await importWorldTool(TREE, "marks-fold.mjs");
+  // POS-1078 /a /c: the tree's marks-fold under the World pins' at rule at worldSha (src/world-tool.mjs); a copy that differs
+  // refuses this gate by name below (the World's sentence: "is not the copy the office pinned … this step stops").
+  fold = await importWorldToolAt(TREE, worldSha, "marks-fold.mjs", { gitRepo: WORLD });
   geom = await import(pathToFileURL(join(TOOLS_DIR, "geometry.mjs")));
 } catch (e) {
   console.error(`\nGATE REFUSED world-tools — cannot import the world's own fold at ${worldSha.slice(0, 12)} (${String(e.message).split("\n")[0]})`);

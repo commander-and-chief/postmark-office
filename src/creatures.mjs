@@ -82,7 +82,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { actsQuery } from "./world2-acts.mjs";
 import { blessedRef, materializeAtRef, readAtRef } from "./world-branches.mjs";
-import { WORLD_MODULES, importWorldTool } from "./world-tool.mjs"; // POS-1078: marks-fold runs from the office's pinned copy
+import { WORLD_MODULES, importWorldToolAt } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule
 import { WORLD_CLONE } from "./world-store.mjs";
 import { faultLogged } from "./fault-words.mjs";
 import { normalizeRow, WORLD_ANCHOR } from "./world-journal.mjs";
@@ -142,12 +142,12 @@ export async function loadCreatureLaw({ repo = WORLD_CLONE, ref = null, importTo
   let at = ref;
   try {
     at ??= blessedRef(repo);
-    // POS-1078 /a: marks-fold and consent load as the office's PINNED copies, checked against the ref's (src/world-tool.mjs); the
-    // creature modules load from the ref as before. A copy that differs fails closed where the law is read (afforded: null), and
-    // the loader has logged the stop by name.
+    // POS-1078 /a /c: marks-fold and consent load under the World pins' at rule at the ref's commit (src/world-tool.mjs); the
+    // creature modules load from the ref as before. A copy that differs fails closed where the law is read (afforded: null),
+    // and the loader has logged the stop by name.
     const tool = importTool ?? ((file) => {
       const dir = materializeAtRef(repo, at, "tools");
-      return WORLD_MODULES.includes(file) ? importWorldTool(dir, file) : import(pathToFileURL(join(dir, "tools", file)).href);
+      return WORLD_MODULES.includes(file) ? importWorldToolAt(dir, at, file, { gitRepo: repo }) : import(pathToFileURL(join(dir, "tools", file)).href);
     });
     const [kindMod, creaturesMod] = await Promise.all([tool("creature-kind.mjs"), tool("creatures.mjs")]);
     for (const name of ["parseKind", "scopeOf", "allowedReactions", "applyEffects", "voiceLine"])

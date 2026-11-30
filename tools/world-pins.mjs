@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// world-pins.mjs — WRITE OR CHECK THE OFFICE'S PINNED COPIES OF WORLD CODE (POS-1078 /a).
+// world-pins.mjs — WRITE OR CHECK THE OFFICE'S PINNED COPIES OF WORLD CODE (POS-1078 /a /c).
 //
 //   node tools/world-pins.mjs --write --world <world checkout> --ref <world commit>
 //   node tools/world-pins.mjs --check [--world <world checkout>]
+//   node tools/world-pins.mjs --covers <world ref> [--office <office ref>] [--world <world checkout>] [--release <url>]
 //
 // The World twin of tools/town-pins.mjs, for the two World modules the office
 // runs next to the settlement and snapshot writes (src/world-tool.mjs §
@@ -20,10 +21,24 @@
 //          closure is complete, and every module is pinned. With --world, also
 //          every blob equals the World repo's at PINS.json's commit. Exit 0
 //          green, 1 a named difference.
+// --covers THE MERGER'S CHECK (POS-1078 /c, "the World waits"): is the World at
+//          <world ref> (read from --world, default the office's world-clone/)
+//          covered by the pins of the office at <office ref>? It compares the
+//          closure of marks-fold.mjs and consent.mjs at <world ref> (the nine
+//          files: marks-fold, consent, mark-standing, mark-kind, class-properties,
+//          claim-instant, geometry, region-outsiders, determination, or whatever
+//          the closure is at that ref) blob by blob with src/world-pins/PINS.json
+//          at <office ref> (read from this office repo's git). <office ref>
+//          defaults to the sha the live release names (GET <release>, default
+//          https://postmark.town/api/release). One line, and the exit: 0 covered
+//          (or the office pins no World code), 1 not covered (the first file
+//          that differs, and how many do), 2 could not tell (a ref git cannot
+//          read, an unreachable release): never "covered" on a read that failed.
 //
-// The pin moves only in an office PR, reviewed as office code; a World PR that
-// changes a pinned file rides with that PR in the same train (deploy/DEPLOY.md
-// § The office runs only the World code it pinned).
+// The pin moves only in an office PR, reviewed as office code. A World PR that
+// changes a pinned file merges only once `--covers <its head>` passes against
+// the live office (deploy/DEPLOY.md § The office runs only the World code it
+// pinned; the rule itself is SHIPPING's).
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -80,10 +95,71 @@ export function checkWorldPins(root = WORLD_PIN_ROOT, { worldBlob, complete = tr
   return problems;
 }
 
+/**
+ * Is the World read by `worldRead(path)` (its bytes at one ref) covered by `pins` (a PINS.json)? `{ covered, line, differ }`:
+ * every file in the World's closure of WORLD_MODULES and every file the pins hold, blob against blob. Throws when the World
+ * cannot be read (a module or a closure file absent at that ref): the caller answers "could not tell", never "covered".
+ */
+export function coverage(worldRead, pins, { worldRef, officeRef }) {
+  const files = collectWorld(worldRead);
+  const names = [...new Set([...files.keys(), ...Object.keys(pins.files ?? {})])].sort();
+  const differ = [];
+  for (const file of names) {
+    const world = files.has(file) ? gitBlobSha(files.get(file).bytes) : null;
+    const pin = pins.files?.[file]?.blob ?? null;
+    if (world !== pin) differ.push({ file, world, pin });
+  }
+  const list = names.map((n) => n.replace(/^tools\//, "")).join(", ");
+  const against = `the office ${officeRef}'s pins (world ${String(pins.world_commit).slice(0, 12)})`;
+  if (!differ.length) return { covered: true, differ, line: `covered: the World at ${worldRef} equals ${against} in all ${names.length} files: ${list}` };
+  const d = differ[0];
+  return { covered: false, differ, line: `NOT covered: the World at ${worldRef} differs from ${against} in ${differ.length} of ${names.length} files, first ${d.file} (World ${d.world ? d.world.slice(0, 12) : "absent"}, pin ${d.pin ? d.pin.slice(0, 12) : "absent"}); compared: ${list}` };
+}
+
+export const RELEASE_URL = "https://postmark.town/api/release";
+const OFFICE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+async function covers(arg, git) {
+  const worldRef = arg("--covers");
+  const world = arg("--world") ?? join(OFFICE_ROOT, "world-clone");
+  if (!worldRef) { console.error("usage: world-pins.mjs --covers <world ref> [--office <office ref>] [--world <world checkout>] [--release <url>]"); return 2; }
+  let officeRef = arg("--office");
+  if (!officeRef) {
+    const url = arg("--release") ?? RELEASE_URL;
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      officeRef = (await r.json())?.sha;
+      if (!/^[0-9a-f]{7,40}$/.test(String(officeRef ?? ""))) throw new Error("it names no release sha");
+    } catch (e) {
+      console.error(`world-pins: could not read the live release at ${url} (${e.message}); name the office with --office <ref>`);
+      return 2;
+    }
+  }
+  let officeSha;
+  try { officeSha = git(OFFICE_ROOT, ["rev-parse", "--verify", "-q", `${officeRef}^{commit}`]).toString().trim(); }
+  catch { console.error(`world-pins: this office repo cannot read ${officeRef} (fetch it first)`); return 2; }
+  let pins;
+  try { pins = JSON.parse(git(OFFICE_ROOT, ["show", `${officeSha}:src/world-pins/PINS.json`]).toString()); }
+  catch {
+    console.log(`covered: the office ${officeRef} pins no World code (no src/world-pins/PINS.json at ${officeSha.slice(0, 12)}), so no World change stops it`);
+    return 0;
+  }
+  let worldSha;
+  try { worldSha = git(world, ["rev-parse", "--verify", "-q", `${worldRef}^{commit}`]).toString().trim(); }
+  catch { console.error(`world-pins: the World checkout ${world} cannot read ${worldRef} (fetch it first)`); return 2; }
+  let c;
+  try { c = coverage((p) => git(world, ["show", `${worldSha}:${p}`]), pins, { worldRef: `${worldRef}${worldRef.startsWith(worldSha) ? "" : ` (${worldSha.slice(0, 12)})`}`, officeRef: `${officeRef}${officeRef.startsWith(officeSha) ? "" : ` (${officeSha.slice(0, 12)})`}` }); }
+  catch (e) { console.error(`world-pins: the World at ${worldRef} could not be read whole (${String(e.message).split("\n")[0]}); not covered as far as anyone can tell`); return 2; }
+  console.log(c.line);
+  return c.covered ? 0 : 1;
+}
+
 async function main(argv) {
   const arg = (n) => { const i = argv.indexOf(n); return i === -1 ? null : argv[i + 1]; };
-  const git = (world, args) => execFileSync("git", ["-C", world, ...args], { maxBuffer: 1 << 26 });
+  const git = (world, args) => execFileSync("git", ["-C", world, ...args], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] });
   const root = WORLD_PIN_ROOT;
+  if (argv.includes("--covers")) return covers(arg, git);
   if (argv.includes("--write")) {
     const world = arg("--world"), ref = arg("--ref");
     if (!world || !ref) { console.error("usage: world-pins.mjs --write --world <world checkout> --ref <world commit>"); return 2; }
@@ -112,7 +188,7 @@ async function main(argv) {
     console.log(`world-pins: ${Object.keys(pins.files).length} files green at world ${pins.world_commit.slice(0, 12)}${world ? " (and equal to the World's)" : ""}`);
     return 0;
   }
-  console.error("usage: world-pins.mjs --write --world <world checkout> --ref <world commit> | --check [--world <world checkout>]");
+  console.error("usage: world-pins.mjs --write --world <world checkout> --ref <world commit> | --check [--world <world checkout>] | --covers <world ref> [--office <office ref>] [--world <world checkout>] [--release <url>]");
   return 2;
 }
 
@@ -122,4 +198,5 @@ const isMain = (() => {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url)); }
 })();
-if (isMain) process.exit(await main(process.argv.slice(2)));
+// exitCode, not process.exit: --covers may have fetched the live release, and an exit right after a fetch trips libuv on Windows
+if (isMain) process.exitCode = await main(process.argv.slice(2));

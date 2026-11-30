@@ -524,10 +524,10 @@ export async function parcelLawBlessed(worldClone) {
   if (b?.source !== "settlement" || !b.tag) return { live: false, at: `${b?.ref ?? "main"} (no settlement tag)` };
   try {
     const dir = materializeAtRef(worldClone, b.ref, "tools");
-    // POS-1078 /a: the office's PINNED marks-fold, checked against the blessing's; a copy that differs fails closed below
-    // (no room sold), and the loader has logged the stop by name (src/world-tool.mjs § logWorldPinStop).
-    const { importWorldTool } = await import("./world-tool.mjs");
-    const fold = await importWorldTool(dir, "marks-fold.mjs");
+    // POS-1078 /a /c: the blessing's marks-fold under the World pins' at rule (src/world-tool.mjs); a copy that differs
+    // fails closed below (no room sold), and the loader has logged the stop by name (§ logWorldPinStop).
+    const { importWorldToolAt } = await import("./world-tool.mjs");
+    const fold = await importWorldToolAt(dir, b.sha, "marks-fold.mjs", { gitRepo: worldClone });
     return { live: typeof fold.parcelRoomOf === "function", at: b.tag };
   } catch { return { live: false, at: `${b.tag} (its engine could not be read)` }; }
 }

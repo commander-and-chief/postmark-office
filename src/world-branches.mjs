@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { NEWEST_SETTLEMENT_FORMAT, newestSettlementFromRefLines } from "./settlements.mjs";
 import { answerFrom, askRefresher, refresherBehind, replay } from "./world-refresher.mjs";
 import { ENGINE_CHECKOUTS, ownedRoot, pinEntry, pruneSoon, touchUsed } from "./cache-lifecycle.mjs"; // POS-989: the cache prunes itself
-import { worldToolSaid } from "./world-tool.mjs"; // POS-1078: the forecast's fold runs the office's pinned marks-fold
+import { importWorldTool, importWorldToolAt, importWorldToolAtHead, worldToolAtHeadSaid } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
 
 const HOUSEHOLD_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const viewCache = new Map();
@@ -613,6 +613,28 @@ export function engineDirAt(repo) {
 /** Import one engine module from the newest blessing (engineDirAt). */
 export const importEngineAt = (repo, file) => import(pathToFileURL(join(engineDirAt(repo), "tools", file)).href);
 
+/**
+ * marks-fold.mjs or consent.mjs FROM THE NEWEST BLESSING, UNDER THE AT RULE (POS-1078 /a /c; src/world-tool.mjs): the
+ * blessing's sha, materialised by that sha (so the folder is that commit), runs its own code inside the pins' history and
+ * the pinned copy after it, and a copy that differs stops by name. Where engineDirAt would fall back to the tree (a
+ * blessing that cannot be materialised), the tree runs under the rule at its HEAD; a folder that is not a git repository
+ * (a test's stub engine) has no commit, and is checked against the pins as a folder.
+ */
+export async function importBlessedWorldTool(repo, file) {
+  const root = String(repo);
+  if (!existsSync(join(root, ".git"))) return importWorldTool(root, file);
+  let dir, sha;
+  try { sha = blessed(root).sha; dir = materializeAtRef(root, sha, "tools"); }
+  catch (e) {
+    if (!engineFallbackSaid.has(root)) {
+      engineFallbackSaid.add(root);
+      console.error(`[world] engine at the blessing could not be materialised for ${root} (${String(e?.message ?? e).slice(0, 120)}) — falling back to its working tree, under the World pins' rule at its HEAD`);
+    }
+    return importWorldToolAtHead(root, file);
+  }
+  return importWorldToolAt(dir, sha, file, { gitRepo: root });
+}
+
 // IS THIS PATH IN THE TREE AT THIS REF? `true` / `false`, or `null` when the
 // ref itself cannot be resolved: a question this clone could not ask is not a
 // "no" (postmark#3757: the sweep's unpublish rule turns on the answer).
@@ -893,10 +915,11 @@ export function foldedStateAtRef(repo, ref, { stakes = null } = {}) {
     const prev = existsSync(prevPath) ? JSON.parse(readFileSync(prevPath, "utf8")) : null;
     const stakesPath = join(dir, "settled-stakes.json");
     writeFileSync(stakesPath, JSON.stringify(stakes ?? settledStakes(prev)));
-    // POS-1078 /a: the office's PINNED marks-fold runs, checked against the clone's own copy (the code this forecast ran
-    // before); a clone whose copy differs stops it by name. Safe as a child because every path is named below and
-    // --no-write is passed: the pinned copy's own folder (its ROOT) is never read or written.
-    const fold = worldToolSaid(repo, "marks-fold.mjs");
+    // POS-1078 /a: the clone's working marks-fold (the code this forecast ran before) under the at rule at the clone's
+    // HEAD (src/world-tool.mjs): inside the pins' history, the clone's own; after it, the pinned copy, or a stop by name.
+    // The pinned copy is safe as a child because every path is named below and --no-write is passed: its own folder (its
+    // ROOT) is never read or written.
+    const fold = worldToolAtHeadSaid(repo, "marks-fold.mjs");
     const args = [
       fold,
       "--marks-dir", join(dir, "WORLD", "marks"),

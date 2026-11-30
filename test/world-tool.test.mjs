@@ -22,8 +22,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { gitBlobSha, readPins } from "../src/town-tool.mjs";
-import { WORLD_MODULES, WORLD_PIN_ROOT, WorldPinMismatch, WorldToolUnpinned, importWorldTool, isWorldPinStop, worldTool } from "../src/world-tool.mjs";
-import { checkWorldPins, collectWorld, worldManifest } from "../tools/world-pins.mjs";
+import { WORLD_MODULES, WORLD_PIN_ROOT, WorldPinMismatch, WorldToolUnpinned, importWorldTool, isWorldPinStop, worldTool, worldToolAt, worldToolAtHead } from "../src/world-tool.mjs";
+import { checkWorldPins, collectWorld, coverage, worldManifest } from "../tools/world-pins.mjs";
+import { materializeAtRef } from "../src/world-branches.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LAW = '"a mismatch stops that part by name" (POS-994 /b, extended to marks-fold and consent by POS-1078 /a)';
@@ -167,4 +168,145 @@ test("CONTROL: with the clone equal to the pins, the pinned and the clone's mark
   assert.equal(JSON.stringify(a), JSON.stringify(b));
   assert.ok(JSON.stringify(a).length > 10000, "the fold answered a world, not an empty one");
   assert.deepEqual(pinned.loadMarks(join(clone, "WORLD", "marks")).map((m) => m.id), all.map((m) => m.id), "the pinned loader reads the same marks");
+});
+
+// ── THE AT RULE (POS-1078 /c, Darko 2026-11-30: "Pin it, and the World waits") ──────────────────────────────────────────
+// LAW: a commit inside the pins' history runs its own code at that commit, held to git's blobs; a later commit runs the
+// pinned copy when its closure is byte-equal; a closure that differs stops by name. Never a changed result.
+// The fixture's history: A (an OLDER engine: marks-fold differs from the pin) → P (the pins' commit) → C (after P, the
+// closure untouched) → D (after P, geometry changed).
+
+const ENV = { ...process.env, GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@invalid", GIT_COMMITTER_NAME: "fixture", GIT_COMMITTER_EMAIL: "fixture@invalid" };
+function history() {
+  const base = tempDir("world-at-");
+  const repo = join(base, "world"), pins = join(base, "pins");
+  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  mkdirSync(repo, { recursive: true });
+  g("init", "-q", "-b", "main"); g("config", "core.autocrlf", "false");
+  const put = (files) => { for (const [p, text] of Object.entries(files)) { mkdirSync(dirname(join(repo, p)), { recursive: true }); writeFileSync(join(repo, p), text); } g("add", "-A"); };
+  const commit = (m) => { g("commit", "-q", "-m", m); return g("rev-parse", "HEAD"); };
+  put({ ...WORLD, "tools/marks-fold.mjs": WORLD["tools/marks-fold.mjs"].replace('"pinned"', '"older"') });
+  const A = commit("A: an older engine");
+  put(WORLD); const P = commit("P: the pins' commit");
+  put({ "WORLD/notes.md": "after the pin\n" }); const C = commit("C: after, closure untouched");
+  put({ "tools/geometry.mjs": 'export const ring = "round";\n' }); const D = commit("D: after, geometry changed");
+  const files = collectWorld((p) => execFileSync("git", ["-C", repo, "show", `${P}:${p}`]));
+  for (const [p, { bytes }] of files) { mkdirSync(dirname(join(pins, p)), { recursive: true }); writeFileSync(join(pins, p), bytes); }
+  writeFileSync(join(pins, "PINS.json"), JSON.stringify(worldManifest(files, { worldCommit: P, readAt: "2026-11-30T00:00:00Z" })));
+  const at = (sha) => { g("checkout", "-q", "--detach", sha); return repo; };   // the working tree stands at <sha>
+  return { base, repo, pins, A, P, C, D, at, g };
+}
+
+test("AT RULE, branch 1: a commit INSIDE the pins' history (an ancestor) runs its OWN code, even where it differs from the pin", () => {
+  const h = history();
+  const p = worldToolAt(h.at(h.A), h.A, "marks-fold.mjs", { root: h.pins });
+  assert.equal(p, join(h.repo, "tools", "marks-fold.mjs"), "the older engine's own file, not the pin's");
+  assert.match(readFileSync(p, "utf8"), /"older"/);
+  assert.equal(worldToolAt(h.at(h.P), h.P, "marks-fold.mjs", { root: h.pins }), join(h.repo, "tools", "marks-fold.mjs"), "the pins' own commit is inside too");
+});
+
+test("AT RULE, branch 1: held to git's blobs at that commit: a folder edited by hand never runs", () => {
+  const h = history();
+  h.at(h.A);
+  writeFileSync(join(h.repo, "tools", "geometry.mjs"), 'export const ring = "edited";\n');
+  assert.throws(() => worldToolAt(h.repo, h.A, "marks-fold.mjs", { root: h.pins }), (e) => e instanceof WorldPinMismatch && e.file === "tools/geometry.mjs" && e.worldCommit === h.A);
+});
+
+test("AT RULE, branch 2: a LATER commit whose closure is byte-equal runs the PINNED copy (the same bytes)", () => {
+  const h = history();
+  const p = worldToolAt(h.at(h.C), h.C, "marks-fold.mjs", { root: h.pins });
+  assert.equal(p, join(h.pins, "tools", "marks-fold.mjs"));
+  assert.equal(gitBlobSha(readFileSync(p)), gitBlobSha(readFileSync(join(h.repo, "tools", "marks-fold.mjs"))), "the same bytes as the commit's own");
+});
+
+test("AT RULE, branch 3: a LATER commit whose closure differs STOPS by name (the old code ran it)", () => {
+  const h = history();
+  for (const m of WORLD_MODULES) {
+    assert.throws(() => worldToolAt(h.at(h.D), h.D, m, { root: h.pins }), (e) =>
+      e instanceof WorldPinMismatch && e.file === "tools/geometry.mjs" && isWorldPinStop(e) && /this step stops/.test(e.message), LAW);
+  }
+});
+
+test("AT RULE: a repo that cannot place the pins' commit (exit 128) goes through the pins, never 'inside'", () => {
+  const h = history();
+  // a second repo holding only C's tree, with no history: git cannot say whether its commit is inside P's history
+  const other = join(h.base, "other");
+  mkdirSync(other);
+  const o = (...a) => execFileSync("git", ["-C", other, ...a], { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  o("init", "-q", "-b", "main");
+  for (const [p, text] of Object.entries(WORLD)) { mkdirSync(dirname(join(other, p)), { recursive: true }); writeFileSync(join(other, p), text.replace('"pinned"', '"older"')); }
+  o("add", "-A"); o("commit", "-q", "-m", "no shared history");
+  assert.throws(() => worldToolAt(other, "HEAD", "marks-fold.mjs", { root: h.pins }), (e) => e instanceof WorldPinMismatch && e.file === "tools/marks-fold.mjs");
+});
+
+test("AT RULE at HEAD (a working tree): a stale draft older than the pin runs as before; a later HEAD the pins'; an edit stops", () => {
+  const h = history();
+  h.g("checkout", "-q", "-b", "draft/old-house", h.A);   // a parked draft cut before the pin
+  assert.equal(worldToolAtHead(h.repo, "marks-fold.mjs", { root: h.pins }), join(h.repo, "tools", "marks-fold.mjs"));
+  h.at(h.C);
+  assert.equal(worldToolAtHead(h.repo, "marks-fold.mjs", { root: h.pins }), join(h.pins, "tools", "marks-fold.mjs"));
+  h.at(h.D);
+  assert.throws(() => worldToolAtHead(h.repo, "marks-fold.mjs", { root: h.pins }), (e) => e instanceof WorldPinMismatch && e.file === "tools/geometry.mjs");
+  h.at(h.A);
+  writeFileSync(join(h.repo, "tools", "consent.mjs"), "export const word = 'edited';\n");
+  assert.throws(() => worldToolAtHead(h.repo, "marks-fold.mjs", { root: h.pins }), (e) => e instanceof WorldPinMismatch && e.file === "tools/consent.mjs" && e.worldCommit === h.A, "the working files must be HEAD's");
+});
+
+test("AT RULE at HEAD: a folder git cannot name a commit for stops by name", () => {
+  const f = fixture(WORLD);
+  try {
+    assert.throws(() => worldToolAtHead(f.world, "marks-fold.mjs", { root: f.pins }), (e) => e instanceof WorldPinMismatch && /git cannot name the commit/.test(e.message));
+  } finally { f.done(); }
+});
+
+test("a stop's sentence carries no path on the box (the World folder is logged beside it, never put in the error's words)", () => {
+  const h = history();
+  try { worldToolAt(h.at(h.D), h.D, "marks-fold.mjs", { root: h.pins }); assert.fail("it ran"); }
+  catch (e) {
+    assert.ok(e instanceof WorldPinMismatch);
+    assert.equal(e.world, h.repo, "the folder rides on the error for the log");
+    assert.ok(!e.message.includes(h.base) && !e.message.includes(h.repo.replace(/\\/g, "/")), `no path in: ${e.message}`);
+  }
+});
+
+// ── THE SHIPPED PINS (a09e7107, prod's World law on 2026-11-30) AND DEV'S TWO WORLDS ─────────────────────────────────────
+
+const SHIPPED = { pin: "a09e710770b9ffa32213a4bd2d4731ecb2602b3c", seed: "90a869e12bb403bc897b3d46066fd364693b4bdf", main: "dd9de3c7161d73225f0f3fa44709588f1793f106" };
+const cloneHas = (sha) => { try { execFileSync("git", ["-C", join(ROOT, "world-clone"), "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" }); return true; } catch { return false; } };
+
+test("the shipped pins name prod's World law a09e7107", () => {
+  assert.equal(readPins(WORLD_PIN_ROOT).world_commit, SHIPPED.pin);
+});
+
+test("DEV, both Worlds green under one pin at a09e7107: its seed tree (90a869e1, an ancestor) runs its own code, and its blessing (S202 = a09e7107) too", (t) => {
+  const clone = join(ROOT, "world-clone");
+  if (!cloneHas(SHIPPED.pin)) return t.skip(`the World clone does not hold ${SHIPPED.pin.slice(0, 12)} (CI fetches only test/clone-pins.json's commit)`);
+  for (const sha of [SHIPPED.seed, SHIPPED.pin]) {
+    const dir = materializeAtRef(clone, sha, "tools");
+    for (const m of WORLD_MODULES) assert.equal(worldToolAt(dir, sha, m, { gitRepo: clone, root: WORLD_PIN_ROOT }), join(dir, "tools", m), `${m} at ${sha.slice(0, 8)} runs its own code`);
+  }
+  // and World main today (dd9de3c7, after the pin, the closure unchanged) runs the pinned copy
+  if (cloneHas(SHIPPED.main)) {
+    const dir = materializeAtRef(clone, SHIPPED.main, "tools");
+    for (const m of WORLD_MODULES) assert.equal(worldToolAt(dir, SHIPPED.main, m, { gitRepo: clone, root: WORLD_PIN_ROOT }), join(WORLD_PIN_ROOT, "tools", m));
+  }
+});
+
+// ── --covers, THE MERGER'S CHECK ─────────────────────────────────────────────────────────────────────────────────────────
+
+test("--covers (coverage): equal is covered, naming every file it compared; a differing closure file is NOT, naming it", () => {
+  const h = history();
+  const pins = JSON.parse(readFileSync(join(h.pins, "PINS.json"), "utf8"));
+  const read = (sha) => (p) => execFileSync("git", ["-C", h.repo, "show", `${sha}:${p}`]);
+  const yes = coverage(read(h.C), pins, { worldRef: "C", officeRef: "office" });
+  assert.equal(yes.covered, true);
+  assert.match(yes.line, /^covered: .* in all 3 files: consent\.mjs, geometry\.mjs, marks-fold\.mjs$/);
+  const no = coverage(read(h.D), pins, { worldRef: "D", officeRef: "office" });
+  assert.equal(no.covered, false);
+  assert.deepEqual(no.differ.map((d) => d.file), ["tools/geometry.mjs"]);
+  assert.match(no.line, /^NOT covered: .* in 1 of 3 files, first tools\/geometry\.mjs/);
+  // a World whose closure GROWS a file the pins do not hold is not covered either
+  const grown = coverage((p) => (p === "tools/geometry.mjs" ? Buffer.from('import "./extra.mjs";\nexport const ring = "square";\n') : p === "tools/extra.mjs" ? Buffer.from("export {};\n") : read(h.C)(p)), pins, { worldRef: "G", officeRef: "office" });
+  assert.equal(grown.covered, false);
+  assert.ok(grown.differ.some((d) => d.file === "tools/extra.mjs" && d.pin === null));
 });

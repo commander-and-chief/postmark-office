@@ -332,10 +332,10 @@ export async function officeStoreFold({ p, repo, fileState }) {
   const { blessed, materializeAtRef, readJsonAtRef } = await import("./world-branches.mjs");
   const b = blessed(repo);
   const tools = materializeAtRef(repo, b.ref, "tools");
-  // POS-1078 /a: the store fold runs the office's PINNED marks-fold, checked against the blessing's copy; a blessing whose
-  // marks-fold or its closure differs stops this fold by name (WORLD_PIN_MISMATCH), never folds with unreviewed code.
-  const { importWorldTool } = await import("./world-tool.mjs");
-  const { fold } = await importWorldTool(tools, "marks-fold.mjs");
+  // POS-1078 /a /c: the blessing's marks-fold under the World pins' at rule (src/world-tool.mjs): inside the pins' history its
+  // own code as before; after it the pinned copy; a copy that differs stops this fold by name, never folds unreviewed code.
+  const { importWorldToolAt } = await import("./world-tool.mjs");
+  const { fold } = await importWorldToolAt(tools, b.sha, "marks-fold.mjs", { gitRepo: repo });
   const terrain = readJsonAtRef(repo, b.ref, "WORLD/skeleton.json");
   // The households are the STORE's `identities`, read through the fold's own
   // queryable (POS-350), never the blessed ref's WORLD/households.json.

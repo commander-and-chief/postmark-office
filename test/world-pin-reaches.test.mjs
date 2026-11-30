@@ -1,19 +1,24 @@
-// world-pin-reaches.test.mjs — every row-1 reach of marks-fold and consent runs the office's pinned copy (POS-1078 /a).
+// world-pin-reaches.test.mjs — every reach of marks-fold and consent next to the store is held by the World pins (POS-1078).
 //
 //   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --import ./test/helpers/world-pins-env.mjs --test test/world-pin-reaches.test.mjs
 //
 // LAW (POS-994 /b, Darko 2026-11-15, extended to the World's marks-fold and consent by POS-1078 /a, 2026-11-16, "Only the
-// store ones"): "Every place the office runs town code next to a key or the store, it runs a reviewed, pinned copy, and a
-// mismatch stops that part by name."
+// store ones"; and /c, 2026-11-30, "Pin it, and the World waits"): "Every place the office runs town code next to a key or
+// the store, it runs a reviewed, pinned copy, and a mismatch stops that part by name." Under the at rule (src/world-tool.mjs):
+// a commit inside the pins' history runs its own code; a later one runs the pinned copy if its closure is byte-equal; one whose
+// closure differs stops by name. Never a changed result.
 //
-// THE FALSIFIER. A fixture World (the suite clone's own tools/, its skeleton and its creature law, committed and blessed as
-// settlement/S1) is driven through every reach (test/helpers/world-pin-probe.mjs, one child per state). Then ONE BYTE is
-// added, committed and blessed: to marks-fold.mjs, to geometry.mjs (in both modules' closure), and to consent.mjs. Each
-// reach must stop naming that file; the fail-closed reaches (the parcel room's money gate, the creature law) must answer
-// "off" AND log the stop by name. The reaches before POS-1078 loaded the World's own copy and ran on: every row below is
-// red on that code (the flip in POS-1078's PR).
+// THE FIXTURE. A World with its own history (the suite clone's own tools/, skeleton and creature law): c0 (the ground) → OLD (an
+// older engine: marks-fold one byte different from the pin) → P (the pins' commit: the clone's tools exactly) → C (after P,
+// the closure untouched) → then one byte added, after P, to marks-fold.mjs, to geometry.mjs (in both modules' closure) and to
+// consent.mjs, each committed and blessed. The office's pins in every child are THIS World's at P (WORLD_PINS_DIR).
+// Each state stands main and a new settlement tag at its commit, and test/helpers/world-pin-probe.mjs drives every reach
+// once in its own child: row 1 (the blessing, main, the clone's HEAD) and row 2 (the settlement's law_sha, the store's law head).
 //
-// THE CONTROL. At S1 (the World equal to the pins) every reach runs as before, and none logs a stop.
+// THE THREE BRANCHES, at every reach: OLD and P run (branch 1: their own code), C runs (branch 2: the pinned copy), and each
+// one-byte state stops naming that file (branch 3). The fail-closed reaches (the parcel room's money gate, the creature law)
+// answer "off" and log the stop by name. The reaches before POS-1078 loaded the World's own copy and ran on: every branch-3
+// row is red on that code (the flip in POS-1078's PR); a pins-only rule (no at rule) reds the OLD rows instead.
 
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
@@ -23,96 +28,110 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { materializeAtRef } from "../src/world-branches.mjs";
+import { collectWorld, worldManifest } from "../tools/world-pins.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CLONE = join(ROOT, "world-clone");
 const PROBE = join(ROOT, "test", "helpers", "world-pin-probe.mjs");
-const LAW = '"a mismatch stops that part by name" (POS-994 /b; POS-1078 /a: marks-fold and consent)';
+const LAW = '"a mismatch stops that part by name" (POS-994 /b; POS-1078 /a /c: marks-fold and consent)';
 const HAVE = existsSync(join(CLONE, ".git"));
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@invalid", GIT_COMMITTER_NAME: "fixture", GIT_COMMITTER_EMAIL: "fixture@invalid" };
-const git = (dir, args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe"] });
+const git = (dir, args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-// The reaches, by what they load: the marks-fold ones stop on all three changes (consent and geometry are in marks-fold's
-// closure); the stance read loads consent only, so a marks-fold change leaves it running (a discriminating row).
-const MARKS_FOLD = ["storeFold", "forecast", "parcelDial", "sparkPlace", "hydrate", "leave"];
+// The reaches, by what they load. marks-fold's closure holds consent and geometry, so its reaches stop on all three changes;
+// the two that load consent alone run on a marks-fold change (outside consent's closure: a discriminating row).
+const MARKS_FOLD = ["storeFold", "forecast", "parcelDial", "sparkPlace", "hydrate", "leave", "settlementFold", "limits", "framer"];
+const CONSENT = ["stance", "firstCover"];
 const FAIL_CLOSED = ["parcelLaw", "creatures"];   // answer "off" and log the stop by name
+const ALL = [...MARKS_FOLD, ...CONSENT, ...FAIL_CLOSED];
+const FILES = ["tools/marks-fold.mjs", "tools/geometry.mjs", "tools/consent.mjs"];
 
 const states = {};
 before(async () => {
   if (!HAVE) return;
   const base = tempDir("world-pin-reaches-");
-  const world = join(base, "world");
+  const world = join(base, "world"), pins = join(base, "pins");
   mkdirSync(world, { recursive: true });
   git(world, ["init", "-q", "-b", "main"]);
   git(world, ["config", "core.autocrlf", "false"]);
-  // the clone's own bytes at HEAD, read from git (the suite clone is sparse), so S1 equals the suite's pins
+  const put = (p, bytes) => { mkdirSync(dirname(join(world, p)), { recursive: true }); writeFileSync(join(world, p), bytes); };
+  const commit = (m) => { git(world, ["add", "-A"]); git(world, ["commit", "-q", "-m", m]); return git(world, ["rev-parse", "HEAD"]); };
+  // c0: the ground (a first commit over WORLD/marks: the hydrate's history gate wants two)
+  for (const p of ["WORLD/skeleton.json", "WORLD/marks/let-there-be-light/mark.md"]) put(p, execFileSync("git", ["-C", CLONE, "show", `HEAD:${p}`]));
+  commit("the ground");
+  // OLD: the clone's own tools, read from git (the suite clone is sparse), with marks-fold one byte different, and the creature law
   const tools = materializeAtRef(CLONE, "HEAD", "tools");
   cpSync(join(tools, "tools"), join(world, "tools"), { recursive: true });
-  const put = (p, bytes) => { mkdirSync(dirname(join(world, p)), { recursive: true }); writeFileSync(join(world, p), bytes); };
-  for (const p of ["WORLD/skeleton.json", "WORLD/marks/let-there-be-light/mark.md"]) put(p, execFileSync("git", ["-C", CLONE, "show", `HEAD:${p}`]));
-  git(world, ["add", "-A"]);
-  git(world, ["commit", "-q", "-m", "the world"]);
   const lawDir = String(readFileSync(join(world, "tools", "creatures.mjs"), "utf8").match(/CREATURE_LAW_DIR = "([^"]+)"/)?.[1] ?? "");
   assert.ok(lawDir, "the clone's creatures.mjs names its law folder");
   cpSync(join(materializeAtRef(CLONE, "HEAD", lawDir), lawDir), join(world, lawDir), { recursive: true });
-  git(world, ["add", "-A"]);
-  git(world, ["commit", "-q", "-m", "the creature law"]);   // a second commit over WORLD/marks: the hydrate's history gate
-  let n = 0;
-  const bless = () => { n += 1; git(world, ["tag", "-a", `settlement/S${n}`, "-m", `S${n}`]); };
-  bless();
-
-  const probe = (label) => {
-    const r = spawnSync(process.execPath, [PROBE, world], { cwd: ROOT, encoding: "utf8", env: { ...process.env, WORLD_CLONE: world }, timeout: 400000 });
-    const last = String(r.stdout).trim().split("\n").pop();
-    try { states[label] = JSON.parse(last); } catch { states[label] = { probeFailed: `${r.status} ${String(r.stderr).slice(-600)}` }; }
-    git(world, ["switch", "-f", "-q", "main"]);   // a leave that ran parked the World on its draft branch
-  };
-  probe("S1");
-  // One byte added to each file in turn, committed and blessed; the file before is put back, so each state differs from the
-  // pins in that one file only.
-  const FILES = ["tools/marks-fold.mjs", "tools/geometry.mjs", "tools/consent.mjs"];
   const pristine = Object.fromEntries(FILES.map((p) => [p, readFileSync(join(world, p))]));
+  const oneByte = (file) => { for (const p of FILES) writeFileSync(join(world, p), p === file ? Buffer.concat([pristine[p], Buffer.from(" ")]) : pristine[p]); };
+  oneByte("tools/marks-fold.mjs");
+  const OLD = commit("an older engine");
+  // P: the pins' commit; the office's pins are this World's at P
+  oneByte(null);
+  const P = commit("the pins' commit");
+  const files = collectWorld((p) => execFileSync("git", ["-C", world, "show", `${P}:${p}`]));
+  for (const [p, { bytes }] of files) { mkdirSync(dirname(join(pins, p)), { recursive: true }); writeFileSync(join(pins, p), bytes); }
+  writeFileSync(join(pins, "PINS.json"), JSON.stringify(worldManifest(files, { worldCommit: P, readAt: "2026-11-30T00:00:00Z" })));
+
+  let n = 0;
+  const probe = (label, sha) => {
+    git(world, ["checkout", "-q", "-f", "-B", "main", sha]);   // main and the working tree at the state's commit
+    n += 1; git(world, ["tag", "-a", `settlement/S${n}`, "-m", `S${n}`, sha]);   // and the newest blessing
+    const r = spawnSync(process.execPath, [PROBE, world], { cwd: ROOT, encoding: "utf8", env: { ...process.env, WORLD_CLONE: world, WORLD_PINS_DIR: pins }, timeout: 400000 });
+    const last = String(r.stdout).trim().split("\n").pop();
+    try { states[label] = { sha, ...JSON.parse(last) }; } catch { states[label] = { probeFailed: `${r.status} ${String(r.stderr).slice(-600)}` }; }
+  };
+  probe("OLD", OLD);
+  probe("P", P);
+  git(world, ["checkout", "-q", "-f", "-B", "main", P]);
+  put("WORLD/notes.md", "after the pin, the closure untouched\n");
+  probe("C", commit("after the pin"));
   for (const file of FILES) {
-    for (const p of FILES) writeFileSync(join(world, p), p === file ? Buffer.concat([pristine[p], Buffer.from(" ")]) : pristine[p]);
-    git(world, ["add", "--", ...FILES]);
-    git(world, ["commit", "-q", "-m", `one byte in ${file}`]);
-    bless();
-    probe(file);
+    git(world, ["checkout", "-q", "-f", "main"]);
+    oneByte(file);
+    probe(file, commit(`one byte in ${file}`));
   }
 });
 
 const skipUnless = (t) => { if (!HAVE) { t.skip("no World clone beside the office"); return true; } return false; };
+const ran = (s, r) => s[r]?.outcome === "ran" && s[r]?.logged === undefined;
 
-test("CONTROL: the World equal to the pins, every reach runs as before and none logs a stop", (t) => {
+test("the probe ran every state (and what each reach answered, for the record)", (t) => {
   if (skipUnless(t)) return;
-  const s = states.S1;
   for (const [label, st] of Object.entries(states)) t.diagnostic(`${label}: ${JSON.stringify(st)}`);
-  assert.ok(!s.probeFailed, `the probe ran: ${s.probeFailed}`);
-  for (const r of [...MARKS_FOLD, ...FAIL_CLOSED, "stance"]) {
-    assert.equal(s[r]?.outcome, "ran", `${r} ran at S1: ${JSON.stringify(s[r])}`);
-    assert.equal(s[r]?.logged, undefined, `${r} logged no stop at S1`);
-  }
-  assert.equal(s.parcelLaw.live, true, "the money gate is live at a World equal to the pins (the arm the stop turns off)");
-  assert.ok(s.creatures.afforded > 0, `the creature law reads its afforded actions at S1 (${s.creatures.afforded})`);
-  assert.equal(s.stance.order, "function", "the stance read gets consent's firstCoverOrder at S1");
-  assert.ok(s.forecast.marks > 0, "the forecast's fold folded the fixture's marks");
-  assert.equal(s.parcelDial.dial, 25, "the parcel dial is the engine's PARCEL_EXTENT_M");
-  assert.equal(s.hydrate.gate, null, "the hydrate passed its world-tools gate");
-  assert.equal(s.wroteUnderPins, false, "nothing was written under the pins");
+  for (const label of ["OLD", "P", "C", ...FILES]) assert.ok(states[label] && !states[label].probeFailed, `${label}: ${states[label]?.probeFailed}`);
 });
 
-for (const file of ["tools/marks-fold.mjs", "tools/geometry.mjs", "tools/consent.mjs"]) {
+for (const [label, branch] of [["OLD", "branch 1: an OLDER engine inside the pins' history runs its own code, though it differs from the pin"], ["P", "branch 1: the pins' own commit runs its own code"], ["C", "branch 2: a later commit, closure byte-equal, runs the pinned copy"]]) {
+  test(`AT RULE ${branch}: every reach runs as before, none logs a stop`, (t) => {
+    if (skipUnless(t)) return;
+    const s = states[label];
+    for (const r of ALL) assert.ok(ran(s, r), `${r} at ${label}: ${JSON.stringify(s[r])}`);
+    assert.equal(s.parcelLaw.live, true, "the money gate is live (the arm a stop turns off)");
+    assert.ok(s.creatures.afforded > 0, `the creature law reads its afforded actions (${s.creatures.afforded})`);
+    assert.equal(s.stance.order, "function", "the stance read gets consent's firstCoverOrder");
+    assert.equal(s.firstCover.order, "function", "the served marks' label gets it too");
+    assert.ok(s.forecast.marks > 0, "the forecast folded the fixture's marks");
+    assert.equal(s.parcelDial.dial, 25, "the parcel dial is the engine's PARCEL_EXTENT_M");
+    assert.equal(s.hydrate.gate, null, "the hydrate passed its world-tools gate");
+    assert.equal(s.leave.status, 0, "the leave door answered");
+    assert.equal(s.wroteUnderPins, false, "nothing was written under the pins");
+  });
+}
+
+for (const file of FILES) {
   for (const reach of MARKS_FOLD) {
-    test(`FALSIFIER: one byte in the World's ${file} stops ${reach}, naming ${file}`, (t) => {
+    test(`AT RULE branch 3 (FALSIFIER): one byte in the World's ${file}, after the pin, stops ${reach}, naming ${file}`, (t) => {
       if (skipUnless(t)) return;
-      const s = states[file];
-      assert.ok(!s.probeFailed, `the probe ran: ${s.probeFailed}`);
-      assert.equal(s[reach]?.outcome, `stop:${file}`, `${LAW}: ${reach} answered ${JSON.stringify(s[reach])}`);
+      assert.equal(states[file][reach]?.outcome, `stop:${file}`, `${LAW}: ${reach} answered ${JSON.stringify(states[file][reach])}`);
     });
   }
   for (const reach of FAIL_CLOSED) {
-    test(`FALSIFIER: one byte in the World's ${file} turns ${reach} off and logs the stop naming ${file}`, (t) => {
+    test(`AT RULE branch 3 (FALSIFIER): one byte in the World's ${file} turns ${reach} off and logs the stop naming ${file}`, (t) => {
       if (skipUnless(t)) return;
       const s = states[file];
       assert.equal(s[reach]?.logged, file, `${LAW}: ${reach} answered ${JSON.stringify(s[reach])}`);
@@ -120,12 +139,15 @@ for (const file of ["tools/marks-fold.mjs", "tools/geometry.mjs", "tools/consent
       if (reach === "creatures") assert.equal(s.creatures.afforded, null, "every afforded action refused (fail closed)");
     });
   }
-  test(`FALSIFIER: the stance read (consent) ${file === "tools/marks-fold.mjs" ? "RUNS on a marks-fold change, which is outside consent's closure" : `stops on ${file}`}`, (t) => {
-    if (skipUnless(t)) return;
-    const s = states[file];
-    if (file === "tools/marks-fold.mjs") assert.equal(s.stance?.outcome, "ran", `consent does not import marks-fold: ${JSON.stringify(s.stance)}`);
-    else assert.equal(s.stance?.outcome, `stop:${file}`, `${LAW}: stance answered ${JSON.stringify(s.stance)}`);
-  });
+  for (const reach of CONSENT) {
+    const outside = file === "tools/marks-fold.mjs";
+    test(`AT RULE branch 3 (FALSIFIER): ${reach} (consent) ${outside ? "RUNS on a marks-fold change, outside consent's closure" : `stops on ${file}`}`, (t) => {
+      if (skipUnless(t)) return;
+      const s = states[file];
+      if (outside) assert.ok(ran(s, reach), `consent does not import marks-fold: ${JSON.stringify(s[reach])}`);
+      else assert.equal(s[reach]?.outcome, `stop:${file}`, `${LAW}: ${reach} answered ${JSON.stringify(s[reach])}`);
+    });
+  }
   test(`nothing is written under the pins when ${file} differs`, (t) => {
     if (skipUnless(t)) return;
     assert.equal(states[file].wroteUnderPins, false);

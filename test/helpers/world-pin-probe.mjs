@@ -71,6 +71,31 @@ await drive("forecast", async () => {
   return { marks: Array.isArray(state?.marks) ? state.marks.length : null };
 });
 
+// ROW 2, at the law the state blesses (its main): the settlement's own fold (world-settlement.mjs § settlementFoldInputs, whose
+// engine is § lawEngineAt, which the snapshot's verify and the backfill read too), the served marks' label (§ firstCoverAt),
+// the clearing's limit pass (world2/tools/parcel-cap.mjs § limitsAtClearing, at the store's law head) and the drain's framer
+// (world-drain.mjs § fileFramer, at main, which the settlement printout and the crossing's write-down call).
+const law = spawnSync("git", ["-C", world, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+await drive("settlementFold", async () => {
+  const { settlementFoldInputs } = await src("world-settlement.mjs");
+  await settlementFoldInputs(null, { id: "probe", digest: `probe-${law}`, law_sha: law }, { worldRepo: world, townRepo: null });
+  return {};
+});
+await drive("firstCover", async () => {
+  const { firstCoverAt } = await src("world-settlement.mjs");
+  return { order: typeof (await firstCoverAt(world, law)) };
+});
+await drive("limits", async () => {
+  const { limitsAtClearing } = await import(new URL("../../world2/tools/parcel-cap.mjs", import.meta.url).href);
+  const q = { query: async (sql) => ({ rows: /projection_heads/.test(sql) ? [{ sha: law }] : [] }) };
+  const r = await limitsAtClearing(q, { worldRepo: world, candidates: [] });
+  return { checked: r.checked, why: r.checked ? undefined : String(r.reason).slice(0, 60) };
+});
+await drive("framer", async () => {
+  const { fileFramer } = await src("world-drain.mjs");
+  return { framer: typeof (await fileFramer(world)) };
+});
+
 // 6. and 7. the doors' engine (world.mjs § engineImport): the parcel dial (foldConstants) and the spark place (sparkWorld)
 const w = await src("world.mjs");
 await drive("parcelDial", async () => ({ dial: (await w.parcelDial()).w }));

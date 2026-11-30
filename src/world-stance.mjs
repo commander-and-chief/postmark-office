@@ -90,8 +90,8 @@ import { appendActFlipped, appendJournal, laneFlipped } from "./world-journal.mj
 // the office learns "pool" once per table — see world2-acts.mjs § THE STANCE
 // READ'S OWN CREDENTIAL.
 import { stanceQuery } from "./world2-acts.mjs";
-import { engineDirAt, mainRef, materializeAtRef, publishedState, resolvedWorldHousehold } from "./world-branches.mjs";
-import { importWorldTool, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: consent runs from the office's pinned copy
+import { importBlessedWorldTool, mainRef, materializeAtRef, publishedState, resolvedWorldHousehold } from "./world-branches.mjs";
+import { isWorldPinStop } from "./world-tool.mjs"; // POS-1078: consent under the World pins' at rule
 import {
   AS_TOWN, RESIDENT_WORDS, TOWN, TOWN_SPEAKER, awaitingOf, citeLaw, elderByFirstCover, elderByFirstLaid, houseOf, judgeTownHand, judgeTownWord,
   lawMarksAt, lawShaFor, onCurrentVersion, readVersions,
@@ -764,13 +764,13 @@ function stanceWorldFor(repo, want) {
 }
 
 /**
- * consent.mjs § firstCoverOrder from the engine at the newest blessing, run from the office's PINNED consent (POS-1078 /a;
- * src/world-tool.mjs), or null when that engine has none or cannot be read (the whole-mark order, as before). A blessing whose
- * consent or its closure differs from the pin THROWS (WORLD_PIN_MISMATCH): the stance read stops by name, and is never folded
- * in the whole-mark order as though the engine were older.
+ * consent.mjs § firstCoverOrder from the engine at the newest blessing, under the World pins' at rule (POS-1078 /a /c;
+ * world-branches.mjs § importBlessedWorldTool), or null when that engine has none or cannot be read (the whole-mark order, as
+ * before). A blessing whose consent or its closure differs from the pin THROWS (WORLD_PIN_MISMATCH): the stance read stops by
+ * name, and is never folded in the whole-mark order as though the engine were older.
  */
 export async function engineFirstCoverOrder(repo) {
-  try { return (await importWorldTool(engineDirAt(repo), "consent.mjs")).firstCoverOrder ?? null; }
+  try { return (await importBlessedWorldTool(repo, "consent.mjs")).firstCoverOrder ?? null; }
   catch (e) { if (isWorldPinStop(e)) throw e; return null; }
 }
 

@@ -52,13 +52,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { deriveSeed } from "./seed-import.mjs";
 import { deriveEscrow } from "./escrow-ingest.mjs";
 import { stakesFromStore } from "./fold-input.mjs";
 import { rowsFromRegistry } from "../../src/registry-rows.mjs";
 import { canonicalJson, foldDifference } from "../../src/world-snapshot.mjs";
-import { materializeAtRef } from "../../src/world-branches.mjs";
 
 const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 << 20 }).trim();
 const SHA40 = /^[0-9a-f]{40}$/;
@@ -213,8 +211,10 @@ async function readTag({ W, T, base, tag_sha, town_sha }) {
   } else register_note = `the town at ${town_sha.slice(0, 12)} has no tools/households.json`;
 
   // The proof: the tag's own engine over the tag's own inputs, stakes replayed.
-  const tools = materializeAtRef(base, tag_sha, "tools");
-  const mf = await import(pathToFileURL(join(tools, "tools", "marks-fold.mjs")).href);
+  // POS-1078 /c: the tag's engine under the World pins' at rule (world-settlement.mjs § lawEngineAt): a tag inside the
+  // pins' history (every backfilled one so far) runs its own code at its own sha, held to git's blobs, as before.
+  const { lawEngineAt } = await import("../../src/world-settlement.mjs");
+  const mf = (await lawEngineAt(base, tag_sha)).engine;
   const read = (p) => (existsSync(join(W, p)) ? JSON.parse(readFileSync(join(W, p), "utf8")) : null);
   let stakes = [], stakes_note = null;
   try {
