@@ -374,10 +374,14 @@ TOWN_RETURNS=""
 if [ -z "${SETTLEMENT_DRY+set}" ]; then TOWN_RETURNS="--town-returns"; fi
 SEAL_DRY_FLAG=""
 if [ "$DRY" = "1" ]; then SEAL_DRY_FLAG="--dry-run"; withheld "the town's returns and the seals of the saved decisions through window $DOCKET_WINDOW: named, not paid or sealed"; fi
+# THE PREFLIGHT (POS-1292; Darko 2026-11-30, POS-1292/a): before each saved removal pays, its town returns are checked against the
+# World's own verdict, rebuilt from the saved header (and the engine at its law) in this crossing's World clone. A funded wrong
+# removal BLOCKS here, before any stamp goes back or any seal (the blocked path below); everything else the preflight finds,
+# "could not measure" included, is a warning on the receipt (`seal.preflight`), and the seal goes on.
 if ! (cd "$OFFICE" && node "$OFFICE/world2/tools/settlement-seal.mjs" \
-      --through "$DOCKET_WINDOW" --town-clone "$TOWN" $SEAL_DRY_FLAG $TOWN_RETURNS) > "$SEAL_JSON" 2>"$WORK/seal.err"; then
+      --through "$DOCKET_WINDOW" --town-clone "$TOWN" --world-repo "$CLONE" $SEAL_DRY_FLAG $TOWN_RETURNS) > "$SEAL_JSON" 2>"$WORK/seal.err"; then
   if [ "$(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.status))' "$SEAL_JSON" 2>/dev/null)" = "blocked" ]; then
-    report refused "the settlement is BLOCKED: $(node -e 'const r=require(process.argv[1]);const b=r.blocked;process.stdout.write("S"+b.settlement+" (window "+b.window+") cannot be sealed until its town return clears: "+b.reason)' "$SEAL_JSON")"
+    report refused "the settlement is BLOCKED: $(node -e 'const r=require(process.argv[1]);const b=r.blocked;process.stdout.write(b.funded_wrong_removal?b.reason:"S"+b.settlement+" (window "+b.window+") cannot be sealed until its town return clears: "+b.reason)' "$SEAL_JSON")"
     echo "[settlement-auto] SETTLEMENT BLOCKED — its town return is held; nothing is sealed past it and nothing is printed (TOP PRIORITY: SHIPPING § 9)" >&2
     cat "$SEAL_JSON" >&2
     escalate --class seal-blocked --receipt "$OUT"
@@ -389,6 +393,8 @@ if ! (cd "$OFFICE" && node "$OFFICE/world2/tools/settlement-seal.mjs" \
   recurring_check; exit 1
 fi
 echo "[settlement-auto] seal: $(node -e 'const r=require(process.argv[1]);const s=r.sealed||[];process.stdout.write(r.status==="dry"?"dry — "+(r.would||[]).length+" saved decision(s) would be sealed":s.length?s.map((x)=>"S"+x.settlement+(x.town_return?" (paid "+x.town_return.total+"✦"+(x.town_return.already_returned?", already returned":"")+")":"")).join(", "):"nothing to seal")' "$SEAL_JSON")" >&2
+# the preflight's warnings (POS-1292/a point 2: "Everything else warns, and we fix it"), each in its own words, on the receipt too
+node -e 'const r=require(process.argv[1]);for(const w of r.preflight||[])console.error("[settlement-auto] PREFLIGHT WARNING — "+w.words)' "$SEAL_JSON" 2>&1 >&2 || true
 
 # ── THE ARCHIVE'S EVENT LOG, WRITTEN FROM THE STORE (POS-155) ────────────────
 #
