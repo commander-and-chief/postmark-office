@@ -43,6 +43,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 // ── ISOLATION, BEFORE THE FIRST `../src` IMPORT ─────────────────────────────
 // The office caches the world ENGINE under a machine-global directory keyed on
@@ -168,6 +169,7 @@ export function publicResidents() { return []; }
 git("init", "--quiet", "--initial-branch=main");
 git("-c", "user.name=t", "-c", "user.email=t@t", "add", "-A");
 git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "fixture world");
+pinFixtureWorld(repo);
 
 const { SCHEMA } = await import("../src/world-store.mjs");
 {

@@ -166,6 +166,9 @@ function heldToCommit(dir, gitRepo, sha, rel) {
     }
     const want = blobAt(gitRepo, sha, p);
     const found = existsSync(at) ? gitBlobSha(readFileSync(at)) : null;
+    // Absent at the commit AND in the folder: nothing of it can run, so its import fails as it always did (a law with no
+    // consent.mjs reads as "none", as before this rule). Never a stop: the commit's own code is exactly what is there.
+    if (!want && found === null) return;
     if (!want || found !== want) throw new WorldPinMismatch({ file: p, pinned: want ?? "(absent at that commit)", found, worldCommit: sha, world: dir });
     for (const d of relativeImports(p, readFileSync(at, "utf8"))) walk(d);
   };

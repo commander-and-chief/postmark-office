@@ -35,6 +35,7 @@ import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node
 import { execFileSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { houseKeyCanon, parcelBurnsOf, houseFactsOf, houseFactsAt, parcelRoomNoteOf, parcelRoomQuote, parcelRoomOffer, parcelRoomOfferNow, roomPastResidentsHeadsUp, buyParcelRoomViaOffice } from "../src/parcel-room.mjs";
 import { foldHouseholds } from "../src/world-snapshot.mjs";
@@ -585,6 +586,7 @@ function worldRepo(steps) {
     g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", `step ${i}`);
     if (tag) g("tag", tag);
   }
+  pinFixtureWorld(repo);   // POS-1078: each stand-in World is one the office has pinned, at its own HEAD
   return repo;
 }
 
@@ -663,6 +665,7 @@ test("11 · N1: a blessing whose engine can't be materialised refuses rather tha
 const LONE_BURN = "- 2026-11-03 · ash → BURN · 50 · for: parcel:2/hh:the-rowan";
 
 test("12 · the act past the residents: the burn goes through once, and the answer carries the heads-up (POS-849)", async () => {
+  pinFixtureWorld(LAW_WORLD);   // POS-1078: the tests above pinned their own Worlds
   const town = standInTown({ residents: ["ash"] });
   try {
     const r = await withExecEnv(town, {}, () => buyParcelRoomViaOffice(town, { from: "ash" }, KEY3, { worldClone: LAW_WORLD, date: "2026-11-03" }));
@@ -674,6 +677,7 @@ test("12 · the act past the residents: the burn goes through once, and the answ
 });
 
 test("12 · control: a house with a resident for the room buys it with no heads-up, on the same door and the same exec", async () => {
+  pinFixtureWorld(LAW_WORLD);   // POS-1078: the tests above pinned their own Worlds
   const town = standInTown(); // ash, birch, cedar
   try {
     const r = await withExecEnv(town, {}, () => buyParcelRoomViaOffice(town, { from: "ash" }, KEY3, { worldClone: LAW_WORLD, date: "2026-11-03" }));

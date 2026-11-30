@@ -30,6 +30,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 const sweep = (d) => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* litter */ } };
 const scratch = tempDir("postmark-doorstep-stances-");
@@ -87,6 +88,7 @@ git("commit", "-qm", "canon");
 let dbPath = join(scratch, "dynamic-0.db");
 let runs = 0;
 process.env.WORLD_CLONE = repo;
+pinFixtureWorld(repo);
 process.env.WORLD_DYNAMIC_DB = dbPath;
 process.env.WORLD_SINGLE_LOG = "1";
 process.env.WORLD_APEX = "1";

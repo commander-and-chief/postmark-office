@@ -35,6 +35,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const EXEC = join(ROOT, "src", "leave-exec.mjs");
@@ -110,6 +111,7 @@ export function loadMarks(dir) {
 git("init", "-q", "-b", "main");
 git("add", "-A");
 git("-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "published main: three parcels held");
+pinFixtureWorld(repo);   // POS-1078: this fixture World is one the office has pinned (the executor inherits the env)
 
 /** Spawn the executor the way world.mjs does: one JSON argv, the clone by env. */
 function leave(payload) {

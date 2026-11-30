@@ -227,6 +227,23 @@ test("AT RULE, branch 3: a LATER commit whose closure differs STOPS by name (the
   }
 });
 
+test("AT RULE, branch 1: a module ABSENT at the commit and in the folder (an old law with no consent.mjs) is no stop: its import fails as before", async () => {
+  const base = tempDir("world-at-absent-");
+  const repo = join(base, "world"), pins = join(base, "pins");
+  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  g("init", "-q", "-b", "main");
+  writeFileSync(join(repo, "tools", "marks-fold.mjs"), "export const who = \"old\";\n");
+  g("add", "-A"); g("commit", "-q", "-m", "a law before consent.mjs");
+  const sha = g("rev-parse", "HEAD");
+  mkdirSync(join(pins, "tools"), { recursive: true });
+  writeFileSync(join(pins, "tools", "marks-fold.mjs"), "export const who = \"old\";\n");
+  writeFileSync(join(pins, "PINS.json"), JSON.stringify({ world_commit: sha, files: { "tools/marks-fold.mjs": { blob: gitBlobSha(Buffer.from("export const who = \"old\";\n")), closure: [] } } }));
+  const p = worldToolAt(repo, sha, "consent.mjs", { root: pins });
+  assert.equal(p, join(repo, "tools", "consent.mjs"), "the commit's own (absent) file, not a stop");
+  await assert.rejects(import(pathToFileURL(p).href), (e) => e.code === "ERR_MODULE_NOT_FOUND" && !isWorldPinStop(e));
+});
+
 test("AT RULE: a repo that cannot place the pins' commit (exit 128) goes through the pins, never 'inside'", () => {
   const h = history();
   // a second repo holding only C's tree, with no history: git cannot say whether its commit is inside P's history
