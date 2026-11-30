@@ -537,9 +537,13 @@ const PEELED = new Map();
 function peeledCommit(repo, ref) {
   const key = /^[0-9a-f]{40}$/.test(String(ref)) ? `${repo}\0${ref}` : null;
   if (key && PEELED.has(key)) return PEELED.get(key);
-  // A plain question, so the refresher can answer it from memory (world-refresher.mjs). A replace ref cannot pass through
-  // here unseen: the at rule re-resolves the commit with replacements off and holds the materialised folder to that real
-  // commit's blobs (world-tool.mjs § worldToolAt, Rivet's P2a); only the CONTENT reads below run with replacements off.
+  // WHAT IS AND IS NOT REPLACEMENT-FREE (POS-1078; Rivet's P2a, Truey's R1). This peel is a plain question, read THROUGH
+  // refs/replace, so the refresher can answer it from memory (world-refresher.mjs); so is `blessed()`'s for-each-ref peel. Every
+  // other read the World pins rest on runs with replacements off: the content reads below (ls-tree, cat-file, show), every git
+  // call in world-tool.mjs and tools/world-pins.mjs, and § blessedHeld's ref read. A replace ref read through here is caught
+  // downstream: a caller that hands the at rule a REF has it re-resolved with replacements off, and the folder held to that real
+  // commit's blobs (world-tool.mjs § worldToolAt); a caller that hands it `blessed().sha` asks § blessedHeld first, which stops
+  // when the ref's real commit is not that sha.
   const sha = git(repo, ["rev-parse", `${ref}^{commit}`]).trim();
   if (key) { if (PEELED.size >= 512) PEELED.delete(PEELED.keys().next().value); PEELED.set(key, sha); }
   return sha;
