@@ -344,6 +344,20 @@ test("P2a: a replace ref that swaps a later, differing D for pin-equal P: lawEng
   assert.match(said.join("\n"), /^NOT covered: .*first tools\/geometry\.mjs/m);
 });
 
+// Rivet's delta review on #1281: FAIL CLOSED ON AN UNRESOLVABLE TARGET. A folder claimed under a commit git cannot name is held to
+// nothing, so it never passes the pins' byte compare on its claim alone.
+test("AT RULE: a pin-equal folder claimed under a commit git cannot name stops by name (it is never compared with the pins on its claim alone)", () => {
+  const h = history();
+  forgetWorldGitAnswers();
+  h.at(h.P);   // the folder holds the pins' bytes exactly
+  for (const claim of ["f".repeat(40), "refs/tags/settlement/no-such-blessing"]) {
+    assert.throws(() => worldToolAt(h.repo, claim, "marks-fold.mjs", { root: h.pins }), (e) =>
+      e instanceof WorldPinMismatch && isWorldPinStop(e) && /git cannot name the commit/.test(e.message), `claimed as ${claim}`);
+  }
+  // the control: the same folder under its real commit runs (its own code, P being the pins' commit)
+  assert.equal(worldToolAt(h.repo, h.P, "marks-fold.mjs", { root: h.pins }), join(h.repo, "tools", "marks-fold.mjs"));
+});
+
 test("AT RULE: a repo that cannot place the pins' commit (exit 128) goes through the pins, never 'inside'", () => {
   const h = history();
   // a second repo holding only C's tree, with no history: git cannot say whether its commit is inside P's history

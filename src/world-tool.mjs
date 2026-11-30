@@ -263,14 +263,18 @@ export function worldToolAt(dir, commit, name, { gitRepo = dir, root = pinRoot()
   if (!commit) throw new Error(`worldToolAt(${name}): no commit was named for the World at ${dir}`);
   const rel = relOf(name);
   const sha = worldCommitOf(gitRepo, commit);
-  if (sha && ancestorOfWorldPin(gitRepo, sha, { root }) === 0) {
+  // FAIL CLOSED ON A COMMIT GIT CANNOT NAME (Rivet's delta review on #1281): a folder claimed under a commit no one can resolve
+  // can be held to nothing, so it never reaches the pins' byte compare on its claim alone; it stops by name. (A RESOLVED commit
+  // whose ancestry git cannot tell, exit 128, still goes to the byte compare below, after being held to its own blobs.)
+  if (!sha) throw new WorldPinMismatch({ file: rel, world: dir, reason: `git cannot name the commit ${String(commit).slice(0, 40)} this folder is claimed to be` });
+  if (ancestorOfWorldPin(gitRepo, sha, { root }) === 0) {
     heldToCommit(dir, gitRepo, sha, rel);
     return join(dir, rel);
   }
   // THE LATER BRANCH HOLDS THE FOLDER TO ITS OWN COMMIT FIRST (Rivet's P2a on #1281): a folder materialised under the named
   // commit's key (a cached one included, built by any process) must BE that commit's bytes before it is compared with the pins,
   // or a pin-equal folder could stand in for a later, differing commit. Then the pins.
-  if (sha) heldToCommit(dir, gitRepo, sha, rel);
+  heldToCommit(dir, gitRepo, sha, rel);
   return worldTool(dir, name, { root });
 }
 
