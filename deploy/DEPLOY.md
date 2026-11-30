@@ -379,6 +379,19 @@ systemctl show postmark-office-dev.service -p Environment -p ActiveEnterTimestam
 `dev-seed-advance.sh` and `sandbox-reset.sh` run the freshen and name the same folder;
 `tools/dev-rehearsal.mjs` reads it at `<dev tree>/town-pins-dev`.
 
+### The office runs only the World code it pinned, for marks-fold and consent (POS-1078)
+
+The World's `tools/marks-fold.mjs` and `tools/consent.mjs`, with every file they import
+by a relative path, run from the office's own copies (`src/world-pins/`, named in its
+`PINS.json`, carried with each release; `src/world-tool.mjs`), checked against the
+World folder each step reads (Darko, POS-1078 /a, 2026-11-16: "Only the store ones").
+A World copy that differs stops that step by name (`WORLD_PIN_MISMATCH`, logged as
+`[world-tool] the World's <file> is not the copy the office pinned …`). **A World PR that
+changes `marks-fold.mjs`, `consent.mjs` or anything in their closure rides with an office
+pin PR in the same train:** `node tools/world-pins.mjs --write --world <world checkout>
+--ref <the World commit>`, then `--check --world <checkout>`. No box step: the pins ship
+in the release tree.
+
 ### The dev seed advance (POS-791)
 
 Moving dev's `sandbox/seed` is its own step, one tool, run by hand on its own day
