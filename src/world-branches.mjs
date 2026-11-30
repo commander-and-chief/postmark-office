@@ -508,6 +508,16 @@ export function blessedSha(repo) { return blessed(repo).sha; }
 // imports inside the modules keep working because the whole subtree is written
 // out together — which is why this copies a DIRECTORY rather than one file.
 const ENGINE_CACHE = join(tmpdir(), "postmark-engine");
+// A FULL SHA PEELS TO THE SAME COMMIT FOREVER (POS-1078, Jetto's review: the at rule's hot reads materialise by sha on every
+// call), so its answer is kept per (repository, sha); any other ref moves and is asked every time, and a failure is never kept.
+const PEELED = new Map();
+function peeledCommit(repo, ref) {
+  const key = /^[0-9a-f]{40}$/.test(String(ref)) ? `${repo}\0${ref}` : null;
+  if (key && PEELED.has(key)) return PEELED.get(key);
+  const sha = git(repo, ["rev-parse", `${ref}^{commit}`]).trim();
+  if (key) { if (PEELED.size >= 512) PEELED.delete(PEELED.keys().next().value); PEELED.set(key, sha); }
+  return sha;
+}
 export function materializeAtRef(repo, ref, subdir, cacheRoot = ENGINE_CACHE) {
   // ^{commit}: a settlement tag is an ANNOTATED tag object, and a cache keyed on
   // the tag object rather than the commit it blesses would be keyed on a thing
@@ -516,7 +526,7 @@ export function materializeAtRef(repo, ref, subdir, cacheRoot = ENGINE_CACHE) {
   // from git's own ref file (refShaFromDisk, the w39.14 relief) with no process;
   // a tag still asks git, because a cache key must be the PEELED commit.
   const onDisk = /^refs\/(heads|remotes)\//.test(ref) ? refShaFromDisk(repo, ref) : undefined;
-  const sha = onDisk || git(repo, ["rev-parse", `${ref}^{commit}`]).trim();
+  const sha = onDisk || peeledCommit(repo, ref);
   // THE PRUNABLE AREA IS A VERSIONED SUBFOLDER OF THE EXISTING ROOT (POS-989, lead review of d995401f): same sha/subdir keys, one
   // level down (`<cacheRoot>/lease-v1/<key>`). An older helper (a staged or one-shot process on the same host's tmp) reads
   // `<cacheRoot>/<key>` with no lease, so those paths are never read, copied or pruned here: only entries this code made, and

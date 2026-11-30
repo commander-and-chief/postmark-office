@@ -165,20 +165,66 @@ export function worldTool(world, name, { root = pinRoot() } = {}) {
 // refs/replace never answers for the World's history here (the town's rule, Truey's review of #1065).
 const GIT_ENV = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: "1" });
 
-/** The commit `ref` names in `gitRepo`, or null when git cannot name one. */
+// ── A COMMIT'S ANSWERS ARE KEPT (Jetto's review of POS-1078, 2026-11-30) ─────
+// The at rule sits under hot reads (the stances read, the doorstep's stances
+// segment, every mark act's engine), and each call asked git the same questions
+// again: what commit a sha names, whether it is inside the pins' history, and a
+// blob per closure file (about a dozen spawns a load, measured in the PR). What a
+// COMMIT holds never changes, so those answers are kept per (repository, sha,
+// pins' commit): the ancestry verdict, and the commit's tools/ blobs from ONE
+// `git ls-tree`. What is never kept: a failure (git could not tell, exit 128, or
+// a read that failed is asked again next time), a moving ref's answer (HEAD, a
+// branch or a tag is resolved every call; only a full sha's commit is kept), and
+// the folder's own bytes, which are hashed on every call (that is what catches a
+// folder edited after its commit was read).
+const KEPT_MAX = 512;
+const kept = { commit: new Map(), ancestry: new Map(), blobs: new Map() };
+const keep = (m, k, v) => { if (m.size >= KEPT_MAX) m.delete(m.keys().next().value); m.set(k, v); return v; };
+const repoKey = (gitRepo) => resolve(String(gitRepo));
+const FULL_SHA = /^[0-9a-f]{40}$/;
+/** Tests only: forget every kept answer. */
+export function forgetWorldGitAnswers() { for (const m of Object.values(kept)) m.clear(); }
+
+/** The commit `ref` names in `gitRepo`, or null when git cannot name one. Kept only for a full sha (a ref moves). */
 export function worldCommitOf(gitRepo, ref) {
+  const key = FULL_SHA.test(String(ref)) ? `${repoKey(gitRepo)}\0${ref}` : null;
+  if (key && kept.commit.has(key)) return kept.commit.get(key);
   const r = spawnSync("git", ["-C", String(gitRepo), "rev-parse", "--verify", "-q", `${ref}^{commit}`], { encoding: "utf8", env: GIT_ENV() });
-  return r.status === 0 ? r.stdout.trim() : null;
+  const sha = r.status === 0 ? r.stdout.trim() : null;
+  return key && sha ? keep(kept.commit, key, sha) : sha;
 }
 
-/** The `git merge-base --is-ancestor` exit for <sha> → the pins' World commit: 0 inside the review, 1 after it, 128 git could not tell. */
+/** The `git merge-base --is-ancestor` exit for <sha> → the pins' World commit: 0 inside the review, 1 after it, 128 git could not tell. 0 and 1 are kept per (repository, sha, pins' commit); 128 never. */
 export function ancestorOfWorldPin(gitRepo, sha, { root = pinRoot() } = {}) {
   const pin = readPins(root).world_commit;
+  const key = `${repoKey(gitRepo)}\0${sha}\0${pin}`;
+  if (kept.ancestry.has(key)) return kept.ancestry.get(key);
   const r = spawnSync("git", ["-C", String(gitRepo), "merge-base", "--is-ancestor", String(sha), String(pin)], { stdio: "ignore", env: GIT_ENV() });
-  return r.status ?? 128;
+  const status = r.status ?? 128;
+  return status === 0 || status === 1 ? keep(kept.ancestry, key, status) : status;
+}
+
+/** Every blob under tools/ at <sha> (path → blob), from one `git ls-tree`, kept per (repository, sha); null when git could not answer (asked again next time). */
+function toolsBlobsAt(gitRepo, sha) {
+  const key = `${repoKey(gitRepo)}\0${sha}`;
+  if (kept.blobs.has(key)) return kept.blobs.get(key);
+  const r = spawnSync("git", ["-C", String(gitRepo), "ls-tree", "-r", "-z", String(sha), "--", "tools/"], { encoding: "utf8", env: GIT_ENV(), maxBuffer: 1 << 26 });
+  if (r.status !== 0) return null;
+  const map = new Map();
+  for (const entry of r.stdout.split("\0").filter(Boolean)) {
+    const tab = entry.indexOf("\t");
+    const [, type, blob] = entry.slice(0, tab).split(" ");
+    if (type === "blob") map.set(entry.slice(tab + 1), blob);
+  }
+  return keep(kept.blobs, key, map);
 }
 
 function blobAt(gitRepo, sha, path) {
+  // under tools/ (every file the two modules' closures hold): the commit's kept listing, where absent means absent
+  if (path.startsWith("tools/") && FULL_SHA.test(String(sha))) {
+    const map = toolsBlobsAt(gitRepo, sha);
+    if (map) return map.get(path) ?? null;
+  }
   const r = spawnSync("git", ["-C", String(gitRepo), "rev-parse", "--verify", "-q", `${sha}:${path}`], { encoding: "utf8", env: GIT_ENV() });
   return r.status === 0 ? r.stdout.trim() : null;
 }
