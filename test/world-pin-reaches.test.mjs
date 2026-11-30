@@ -20,7 +20,7 @@
 // answer "off" and log the stop by name. The reaches before POS-1078 loaded the World's own copy and ran on: every branch-3
 // row is red on that code (the flip in POS-1078's PR); a pins-only rule (no at rule) reds the OLD rows instead.
 
-import test, { before } from "node:test";
+import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -29,6 +29,8 @@ import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { materializeAtRef } from "../src/world-branches.mjs";
 import { collectWorld, worldManifest } from "../tools/world-pins.mjs";
+import { startStore } from "./helpers/embedded-store.mjs";
+import { settlementRig } from "./helpers/settlement-seed.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CLONE = join(ROOT, "world-clone");
@@ -41,7 +43,9 @@ const git = (dir, args) => execFileSync("git", ["-C", dir, ...args], { encoding:
 
 // The reaches, by what they load. marks-fold's closure holds consent and geometry, so its reaches stop on all three changes;
 // the two that load consent alone run on a marks-fold change (outside consent's closure: a discriminating row).
-const MARKS_FOLD = ["storeFold", "forecast", "parcelDial", "sparkPlace", "hydrate", "leave", "settlementFold", "limits", "framer"];
+// printoutVerbs, backfill and verify: Truey's F2/F3 on #1281 (the printout's World verbs, the backfill's proof engine, and the
+// snapshot's --verify as the operator runs it, against a store seeded at each state's law).
+const MARKS_FOLD = ["storeFold", "forecast", "parcelDial", "sparkPlace", "hydrate", "leave", "settlementFold", "limits", "framer", "printoutVerbs", "backfill", "verify"];
 const CONSENT = ["stance", "firstCover"];
 const FAIL_CLOSED = ["parcelLaw", "creatures"];   // answer "off" and log the stop by name
 const ALL = [...MARKS_FOLD, ...CONSENT, ...FAIL_CLOSED];
@@ -77,23 +81,41 @@ before(async () => {
   for (const [p, { bytes }] of files) { mkdirSync(dirname(join(pins, p)), { recursive: true }); writeFileSync(join(pins, p), bytes); }
   writeFileSync(join(pins, "PINS.json"), JSON.stringify(worldManifest(files, { worldCommit: P, readAt: "2026-11-30T00:00:00Z" })));
 
+  // THE SNAPSHOT'S --verify (world2/tools/world-snapshot.mjs), as the operator runs it: a store seeded with S10/S11 at the state's
+  // law (test/helpers/settlement-seed.mjs, world-settlement.test.mjs's rig), the verify a child over this World
+  const store = await startStore({ db: "world_pin_reaches" });
+  after(() => store.stop?.());
+  const rig = store.skip ? null : settlementRig(store);
+  const verify = async (sha) => {
+    if (!rig) return { outcome: "skipped", why: String(store.skip) };
+    await rig.seed({ lawSha: sha });
+    const r = spawnSync(process.execPath, [join(ROOT, "world2", "tools", "world-snapshot.mjs"), "--verify", "--window", "501", "--world-repo", world],
+      { cwd: ROOT, encoding: "utf8", timeout: 300000, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_PG_URL: store.url("office_api"), WORLD_PINS_DIR: pins } });
+    const out = `${r.stdout}\n${r.stderr}`;
+    const said = out.match(/\[world-tool\] the World's (\S+) is not the copy/)?.[1];
+    // past the engine line: the verify prints the derived World's line only after lawEngineAt answered
+    return said ? { outcome: `stop:${said}`, logged: said } : { outcome: "ran", status: r.status, derived: /world: derived from the snapshot's sources/.test(out), tail: out.trim().slice(-200) };
+  };
+
   let n = 0;
-  const probe = (label, sha) => {
+  const probe = async (label, sha) => {
     git(world, ["checkout", "-q", "-f", "-B", "main", sha]);   // main and the working tree at the state's commit
     n += 1; git(world, ["tag", "-a", `settlement/S${n}`, "-m", `S${n}`, sha]);   // and the newest blessing
     const r = spawnSync(process.execPath, [PROBE, world], { cwd: ROOT, encoding: "utf8", env: { ...process.env, WORLD_CLONE: world, WORLD_PINS_DIR: pins }, timeout: 400000 });
     const last = String(r.stdout).trim().split("\n").pop();
     try { states[label] = { sha, ...JSON.parse(last) }; } catch { states[label] = { probeFailed: `${r.status} ${String(r.stderr).slice(-600)}` }; }
+    git(world, ["checkout", "-q", "-f", "-B", "main", sha]);   // a leave that ran parked the World on its draft branch
+    states[label].verify = await verify(sha);
   };
-  probe("OLD", OLD);
-  probe("P", P);
+  await probe("OLD", OLD);
+  await probe("P", P);
   git(world, ["checkout", "-q", "-f", "-B", "main", P]);
   put("WORLD/notes.md", "after the pin, the closure untouched\n");
-  probe("C", commit("after the pin"));
+  await probe("C", commit("after the pin"));
   for (const file of FILES) {
     git(world, ["checkout", "-q", "-f", "main"]);
     oneByte(file);
-    probe(file, commit(`one byte in ${file}`));
+    await probe(file, commit(`one byte in ${file}`));
   }
 });
 
@@ -110,7 +132,9 @@ for (const [label, branch] of [["OLD", "branch 1: an OLDER engine inside the pin
   test(`AT RULE ${branch}: every reach runs as before, none logs a stop`, (t) => {
     if (skipUnless(t)) return;
     const s = states[label];
-    for (const r of ALL) assert.ok(ran(s, r), `${r} at ${label}: ${JSON.stringify(s[r])}`);
+    for (const r of ALL) if (s[r]?.outcome !== "skipped") assert.ok(ran(s, r), `${r} at ${label}: ${JSON.stringify(s[r])}`);
+    if (s.verify.outcome !== "skipped") assert.equal(s.verify.derived, true, `the verify went past the engine and derived the World: ${JSON.stringify(s.verify)}`);
+    assert.equal(s.printoutVerbs.verbs, "function", "the printout got the World's own verbs");
     assert.equal(s.parcelLaw.live, true, "the money gate is live (the arm a stop turns off)");
     assert.ok(s.creatures.afforded > 0, `the creature law reads its afforded actions (${s.creatures.afforded})`);
     assert.equal(s.stance.order, "function", "the stance read gets consent's firstCoverOrder");
@@ -127,6 +151,7 @@ for (const file of FILES) {
   for (const reach of MARKS_FOLD) {
     test(`AT RULE branch 3 (FALSIFIER): one byte in the World's ${file}, after the pin, stops ${reach}, naming ${file}`, (t) => {
       if (skipUnless(t)) return;
+      if (states[file][reach]?.outcome === "skipped") return t.skip(`no store here: ${states[file][reach].why}`);
       assert.equal(states[file][reach]?.outcome, `stop:${file}`, `${LAW}: ${reach} answered ${JSON.stringify(states[file][reach])}`);
     });
   }

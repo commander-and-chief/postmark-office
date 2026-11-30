@@ -95,6 +95,19 @@ await drive("framer", async () => {
   const { fileFramer } = await src("world-drain.mjs");
   return { framer: typeof (await fileFramer(world)) };
 });
+// the printout's World verbs (world2/tools/settlement-printout.mjs § worldVerbsForPrintout: reparent-keep-world imports the
+// World's marks-fold, and the printout writes onto world main with it; Truey's F3 on #1281), at the clone's HEAD
+await drive("printoutVerbs", async () => {
+  const { worldVerbsForPrintout } = await import(new URL("../../world2/tools/settlement-printout.mjs", import.meta.url).href);
+  return { verbs: typeof (await worldVerbsForPrintout(world)).snapshotWorld };
+});
+// the backfill's proof engine (world2/tools/snapshot-backfill.mjs § readTag, at the tag's sha; Truey's F2 on #1281). Its engine
+// is read first, so a run past it fails on this fixture's missing town for its own reasons: that is "ran".
+await drive("backfill", async () => {
+  const { readTag } = await import(new URL("../../world2/tools/snapshot-backfill.mjs", import.meta.url).href);
+  await readTag({ W: world, T: world, base: world, tag_sha: law, town_sha: "0".repeat(40) });
+  return {};
+});
 
 // 6. and 7. the doors' engine (world.mjs § engineImport): the parcel dial (foldConstants) and the spark place (sparkWorld)
 const w = await src("world.mjs");
