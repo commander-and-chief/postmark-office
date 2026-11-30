@@ -33,6 +33,7 @@ import { penCommit } from "./write.mjs";
 import { markRecord, recordKindOf } from "./mark-record.mjs";
 import { keptDoorFields } from "./door-class.mjs"; // POS-1238: an amend keeps the entry and door fields it does not send
 import { ensureDraftCheckout } from "./world-branches.mjs";
+import { importWorldTool } from "./world-tool.mjs"; // POS-1078: marks-fold runs from the office's pinned copy
 import { isDroppedUnitMark } from "./world-stacks.mjs";
 import { extendsFromMarks, isSited } from "./world-grants.mjs"; // the kind rung (LOGOS v2, O1)
 import { placementRelations } from "./placement-relations.mjs"; // POS-1156: what a placement overlaps and contains, beside its parent
@@ -89,7 +90,11 @@ async function main() {
 
   const tools = join(CLONE, "tools");
   const tEngine = performance.now();
-  const foldMod = await import(pathToFileURL(join(tools, "marks-fold.mjs")));
+  // POS-1078 /a: the office's PINNED marks-fold, checked against the clone's working copy (the code this door ran before). A
+  // copy that differs stops the door here, before any checkout or write: the child exits 1 with the World's sentence on
+  // stderr (the office's log), as for any engine it cannot load. The working copy is whatever branch the clone was last
+  // left on, so a parked draft cut before a World change to the closure stops it too (named in POS-1078's PR).
+  const foldMod = await importWorldTool(CLONE, "marks-fold.mjs");
   const { loadMarks, containmentParents, containmentParentOf, placementParent, worldRootOf,
           PARCEL_EXTENT_M,
           worldToFile, ringToFile, COORDS_FIELD, COORDS_RELATIVE } = foldMod;

@@ -105,7 +105,22 @@ export function worldTool(world, name, { root = pinRoot() } = {}) {
   return join(root, rel);
 }
 
-/** `import()` of the pinned World module, checked as worldTool checks it. */
+// THE STOP IS SAID BY NAME, WHATEVER THE CALLER DOES NEXT. Some reaches turn any
+// failed load into their own "engine unavailable" path (a door's safe read, a
+// fail-closed gate). A pin stop is logged here, every time, as the town's
+// pinStopHint logs each stop, so the office's log names it in every case; the
+// caller then stops that step as it stops for an engine it cannot load.
+/** Logs a pin stop's own sentence; anything else is left to its caller. */
+export function logWorldPinStop(e) {
+  if (isWorldPinStop(e)) console.error(`[world-tool] ${e.message}`);
+}
+
+/** The pinned path, as worldTool answers it, with a pin stop logged by name before it is thrown. */
+export function worldToolSaid(world, name, opts) {
+  try { return worldTool(world, name, opts); } catch (e) { logWorldPinStop(e); throw e; }
+}
+
+/** `import()` of the pinned World module, checked as worldTool checks it (a stop is logged by name, then thrown). */
 export async function importWorldTool(world, name, opts) {
-  return import(pathToFileURL(worldTool(world, name, opts)).href);
+  return import(pathToFileURL(worldToolSaid(world, name, opts)).href);
 }

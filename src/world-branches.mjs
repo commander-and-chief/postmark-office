@@ -26,6 +26,7 @@ import { createHash } from "node:crypto";
 import { NEWEST_SETTLEMENT_FORMAT, newestSettlementFromRefLines } from "./settlements.mjs";
 import { answerFrom, askRefresher, refresherBehind, replay } from "./world-refresher.mjs";
 import { ENGINE_CHECKOUTS, ownedRoot, pinEntry, pruneSoon, touchUsed } from "./cache-lifecycle.mjs"; // POS-989: the cache prunes itself
+import { worldToolSaid } from "./world-tool.mjs"; // POS-1078: the forecast's fold runs the office's pinned marks-fold
 
 const HOUSEHOLD_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const viewCache = new Map();
@@ -892,7 +893,10 @@ export function foldedStateAtRef(repo, ref, { stakes = null } = {}) {
     const prev = existsSync(prevPath) ? JSON.parse(readFileSync(prevPath, "utf8")) : null;
     const stakesPath = join(dir, "settled-stakes.json");
     writeFileSync(stakesPath, JSON.stringify(stakes ?? settledStakes(prev)));
-    const fold = join(repo, "tools", "marks-fold.mjs");
+    // POS-1078 /a: the office's PINNED marks-fold runs, checked against the clone's own copy (the code this forecast ran
+    // before); a clone whose copy differs stops it by name. Safe as a child because every path is named below and
+    // --no-write is passed: the pinned copy's own folder (its ROOT) is never read or written.
+    const fold = worldToolSaid(repo, "marks-fold.mjs");
     const args = [
       fold,
       "--marks-dir", join(dir, "WORLD", "marks"),

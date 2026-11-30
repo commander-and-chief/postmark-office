@@ -330,11 +330,12 @@ export function resetStoreFoldCache() { cache.key = null; cache.state = null; ca
  */
 export async function officeStoreFold({ p, repo, fileState }) {
   const { blessed, materializeAtRef, readJsonAtRef } = await import("./world-branches.mjs");
-  const { join } = await import("node:path");
-  const { pathToFileURL } = await import("node:url");
   const b = blessed(repo);
   const tools = materializeAtRef(repo, b.ref, "tools");
-  const { fold } = await import(pathToFileURL(join(tools, "tools", "marks-fold.mjs")).href);
+  // POS-1078 /a: the store fold runs the office's PINNED marks-fold, checked against the blessing's copy; a blessing whose
+  // marks-fold or its closure differs stops this fold by name (WORLD_PIN_MISMATCH), never folds with unreviewed code.
+  const { importWorldTool } = await import("./world-tool.mjs");
+  const { fold } = await importWorldTool(tools, "marks-fold.mjs");
   const terrain = readJsonAtRef(repo, b.ref, "WORLD/skeleton.json");
   // The households are the STORE's `identities`, read through the fold's own
   // queryable (POS-350), never the blessed ref's WORLD/households.json.

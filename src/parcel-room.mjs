@@ -524,7 +524,10 @@ export async function parcelLawBlessed(worldClone) {
   if (b?.source !== "settlement" || !b.tag) return { live: false, at: `${b?.ref ?? "main"} (no settlement tag)` };
   try {
     const dir = materializeAtRef(worldClone, b.ref, "tools");
-    const fold = await import(pathToFileURL(join(dir, "tools", "marks-fold.mjs")).href);
+    // POS-1078 /a: the office's PINNED marks-fold, checked against the blessing's; a copy that differs fails closed below
+    // (no room sold), and the loader has logged the stop by name (src/world-tool.mjs § logWorldPinStop).
+    const { importWorldTool } = await import("./world-tool.mjs");
+    const fold = await importWorldTool(dir, "marks-fold.mjs");
     return { live: typeof fold.parcelRoomOf === "function", at: b.tag };
   } catch { return { live: false, at: `${b.tag} (its engine could not be read)` }; }
 }
