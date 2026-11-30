@@ -4,6 +4,7 @@
 //   node tools/world-pins.mjs --write --world <world checkout> --ref <world commit>
 //   node tools/world-pins.mjs --check [--world <world checkout>]
 //   node tools/world-pins.mjs --covers <world ref> [--office <office ref>] [--world <world checkout>] [--release <url>]
+//   node tools/world-pins.mjs --list [--office <office ref>]
 //
 // The World twin of tools/town-pins.mjs, for the two World modules the office
 // runs next to the settlement and snapshot writes (src/world-tool.mjs §
@@ -34,6 +35,11 @@
 //          (or the office pins no World code), 1 not covered (the first file
 //          that differs, and how many do), 2 could not tell (a ref git cannot
 //          read, an unreachable release): never "covered" on a read that failed.
+// --list   the pinned files, one World path per line (tools/marks-fold.mjs …),
+//          read from src/world-pins/PINS.json at <office ref> (this office
+//          repo's git), or the working tree's without --office, then a last
+//          line naming the pinned World commit (`world <sha>`). Exit 0, or 2
+//          when that PINS.json cannot be read.
 //
 // The pin moves only in an office PR, reviewed as office code. A World PR that
 // changes a pinned file merges only once `--covers <its head>` passes against
@@ -160,6 +166,22 @@ async function main(argv) {
   const git = (world, args) => execFileSync("git", ["-C", world, ...args], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] });
   const root = WORLD_PIN_ROOT;
   if (argv.includes("--covers")) return covers(arg, git);
+  if (argv.includes("--list")) {
+    const office = arg("--office");
+    let pins;
+    try {
+      pins = JSON.parse(office
+        ? git(OFFICE_ROOT, ["show", `${office}:src/world-pins/PINS.json`]).toString()
+        : readFileSync(join(root, "PINS.json"), "utf8"));
+      if (!pins?.files || typeof pins.files !== "object" || !/^[0-9a-f]{40}$/.test(String(pins.world_commit ?? ""))) throw new Error("it names no files or no World commit");
+    } catch (e) {
+      console.error(`world-pins: the office's World pins could not be read${office ? ` at ${office}` : ""} (${String(e?.message ?? e).split("\n")[0]})`);
+      return 2;
+    }
+    for (const p of Object.keys(pins.files).sort()) console.log(p);
+    console.log(`world ${pins.world_commit}`);
+    return 0;
+  }
   if (argv.includes("--write")) {
     const world = arg("--world"), ref = arg("--ref");
     if (!world || !ref) { console.error("usage: world-pins.mjs --write --world <world checkout> --ref <world commit>"); return 2; }
@@ -188,7 +210,7 @@ async function main(argv) {
     console.log(`world-pins: ${Object.keys(pins.files).length} files green at world ${pins.world_commit.slice(0, 12)}${world ? " (and equal to the World's)" : ""}`);
     return 0;
   }
-  console.error("usage: world-pins.mjs --write --world <world checkout> --ref <world commit> | --check [--world <world checkout>] | --covers <world ref> [--office <office ref>] [--world <world checkout>] [--release <url>]");
+  console.error("usage: world-pins.mjs --write --world <world checkout> --ref <world commit> | --check [--world <world checkout>] | --covers <world ref> [--office <office ref>] [--world <world checkout>] [--release <url>] | --list [--office <office ref>]");
   return 2;
 }
 

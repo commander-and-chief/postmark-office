@@ -15,7 +15,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { dirname, join, resolve } from "node:path";
@@ -328,6 +328,25 @@ test("--covers (coverage): equal is covered, naming every file it compared; a di
   const grown = coverage((p) => (p === "tools/geometry.mjs" ? Buffer.from('import "./extra.mjs";\nexport const ring = "square";\n') : p === "tools/extra.mjs" ? Buffer.from("export {};\n") : read(h.C)(p)), pins, { worldRef: "G", officeRef: "office" });
   assert.equal(grown.covered, false);
   assert.ok(grown.differ.some((d) => d.file === "tools/extra.mjs" && d.pin === null));
+});
+
+test("--list, the CLI SHIPPING names: every pinned World path, one a line, then `world <commit>`; at an office ref too; 2 when PINS.json cannot be read", () => {
+  const list = (args) => spawnSync(process.execPath, [join(ROOT, "tools", "world-pins.mjs"), "--list", ...args], { cwd: ROOT, encoding: "utf8" });
+  const pins = readPins(WORLD_PIN_ROOT);
+  const want = [...Object.keys(pins.files).sort(), `world ${pins.world_commit}`];
+  const here = list([]);
+  assert.equal(here.status, 0, here.stderr);
+  assert.deepEqual(here.stdout.trim().split(/\r?\n/), want, "the working tree's pins, in path order, then the World commit");
+  assert.ok(want.includes("tools/marks-fold.mjs") && want.includes("tools/consent.mjs") && want.includes("tools/geometry.mjs"), "the two modules and their closure");
+  const head = execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const atHead = JSON.parse(execFileSync("git", ["-C", ROOT, "show", `${head}:src/world-pins/PINS.json`], { encoding: "utf8" }));
+  const office = list(["--office", head]);
+  assert.equal(office.status, 0, office.stderr);
+  assert.deepEqual(office.stdout.trim().split(/\r?\n/), [...Object.keys(atHead.files).sort(), `world ${atHead.world_commit}`], "read at the office ref, not the working tree");
+  const none = list(["--office", "refs/heads/no-such-office-ref-pos1078"]);
+  assert.equal(none.status, 2, `${none.stdout}${none.stderr}`);
+  assert.equal(none.stdout, "", "nothing listed when the pins cannot be read");
+  assert.match(none.stderr, /could not be read at refs\/heads\/no-such-office-ref-pos1078/);
 });
 
 test("--covers, the CLI: the office ref defaults to the sha the release names; an unreachable release is 2, never covered", async (t) => {
