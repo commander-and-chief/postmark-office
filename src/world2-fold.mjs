@@ -329,8 +329,8 @@ export function resetStoreFoldCache() { cache.key = null; cache.state = null; ca
  * the fold that runs here.
  */
 export async function officeStoreFold({ p, repo, fileState }) {
-  const { blessed, materializeAtRef, readJsonAtRef } = await import("./world-branches.mjs");
-  const b = blessed(repo);
+  const { blessedHeld, materializeAtRef, readJsonAtRef } = await import("./world-branches.mjs");
+  const b = blessedHeld(repo);   // POS-1078 (Truey's R1): the blessing's sha is its own ref's commit with replacements off, or this fold stops
   const tools = materializeAtRef(repo, b.ref, "tools");
   // POS-1078 /a /c: the blessing's marks-fold under the World pins' at rule (src/world-tool.mjs): inside the pins' history its
   // own code as before; after it the pinned copy; a copy that differs stops this fold by name, never folds unreviewed code.

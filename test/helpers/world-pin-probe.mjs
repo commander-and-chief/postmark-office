@@ -18,6 +18,9 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const world = process.argv[2];
 const out = {};
 const src = (p) => import(new URL(`../../src/${p}`, import.meta.url).href);
+// The stop's subject in a logged line: a file ("the World's tools/x.mjs is not the copy …") or the blessing that could not be held
+// ("the World's refs/tags/settlement/S9: the blessing names …", Truey's R1 on #1281).
+const stopOf = (text) => String(text).match(/the World's (\S+?)(?=:\s| is not the copy)/)?.[1] ?? null;
 const { isWorldPinStop } = await src("world-tool.mjs");
 
 // The loader's log (console.error) is how a fail-closed reach says the stop by name: collect it.
@@ -30,7 +33,7 @@ async function drive(name, fn) {
   try { out[name] = { ...(await fn()), outcome: "ran" }; }
   catch (e) { out[name] = isWorldPinStop(e) ? { outcome: `stop:${e.file}` } : { outcome: "ran", error: String(e?.code ?? e?.name ?? e).slice(0, 60) }; }
   const said = logged.slice(before).find((l) => l.includes("[world-tool]"));
-  if (said) out[name].logged = said.match(/the World's (\S+) is not the copy/)?.[1] ?? "?";
+  if (said) out[name].logged = stopOf(said) ?? "?";
 }
 
 const pinsDir = process.env.WORLD_PINS_DIR;
@@ -118,10 +121,12 @@ out.wroteUnderPins = listing(pinsDir) !== pinsBefore;
 
 // 8. the hydrate (world-hydrate.mjs, a script): its world-tools gate. Writes nothing: no --to-store, no --rows-out.
 {
-  const r = spawnSync(process.execPath, [join(ROOT, "src", "world-hydrate.mjs"), "--world", world, "--no-gexf", "--no-lints"],
+  // --ref blessed, as office-keep runs it (deploy/office-world-hydrate.sh), so the blessing's own guard (Truey's R1) is driven too
+  const r = spawnSync(process.execPath, [join(ROOT, "src", "world-hydrate.mjs"), "--world", world, "--ref", "blessed", "--no-gexf", "--no-lints"],
     { cwd: ROOT, encoding: "utf8", env: { ...process.env, WORLD_CLONE: world }, timeout: 120000 });
   const refused = /GATE REFUSED world-tools/.test(r.stderr);
-  out.hydrate = { outcome: refused && /is not the copy the office pinned/.test(r.stderr) ? `stop:${r.stderr.match(/the World's (\S+) is not the copy/)?.[1]}` : "ran", status: r.status, gate: refused ? "world-tools refused" : null };
+  const said = refused ? stopOf(r.stderr) : null;
+  out.hydrate = { outcome: said ? `stop:${said}` : "ran", status: r.status, gate: refused ? "world-tools refused" : null };
 }
 
 // 9. the leave door (leave-exec.mjs, a child): last, since a leave that runs switches the World onto a draft branch
@@ -129,7 +134,7 @@ out.wroteUnderPins = listing(pinsDir) !== pinsBefore;
   const payload = JSON.stringify({ household: "probe-house", by: "probe-house", slug: "probe-mark", body: "x" });
   const r = spawnSync(process.execPath, [join(ROOT, "src", "leave-exec.mjs"), payload],
     { cwd: ROOT, encoding: "utf8", env: { ...process.env, WORLD_CLONE: world, TOWN_PUSH: "0" }, timeout: 120000 });
-  const said = r.stderr.match(/the World's (\S+) is not the copy the office pinned/)?.[1];
+  const said = stopOf(r.stderr);
   out.leave = { outcome: said ? `stop:${said}` : "ran", status: r.status };
 }
 

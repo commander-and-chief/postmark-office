@@ -92,15 +92,16 @@ before(async () => {
     const r = spawnSync(process.execPath, [join(ROOT, "world2", "tools", "world-snapshot.mjs"), "--verify", "--window", "501", "--world-repo", world],
       { cwd: ROOT, encoding: "utf8", timeout: 300000, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_PG_URL: store.url("office_api"), WORLD_PINS_DIR: pins } });
     const out = `${r.stdout}\n${r.stderr}`;
-    const said = out.match(/\[world-tool\] the World's (\S+) is not the copy/)?.[1];
+    const said = out.match(/\[world-tool\] the World's (\S+?)(?=:\s| is not the copy)/)?.[1];
     // past the engine line: the verify prints the derived World's line only after lawEngineAt answered
     return said ? { outcome: `stop:${said}`, logged: said } : { outcome: "ran", status: r.status, derived: /world: derived from the snapshot's sources/.test(out), tail: out.trim().slice(-200) };
   };
 
   let n = 0;
-  const probe = async (label, sha) => {
+  const probe = async (label, sha, { afterTag = null } = {}) => {
     git(world, ["checkout", "-q", "-f", "-B", "main", sha]);   // main and the working tree at the state's commit
     n += 1; git(world, ["tag", "-a", `settlement/S${n}`, "-m", `S${n}`, sha]);   // and the newest blessing
+    if (afterTag) afterTag(`settlement/S${n}`);
     const r = spawnSync(process.execPath, [PROBE, world], { cwd: ROOT, encoding: "utf8", env: { ...process.env, WORLD_CLONE: world, WORLD_PINS_DIR: pins }, timeout: 400000 });
     const last = String(r.stdout).trim().split("\n").pop();
     try { states[label] = { sha, ...JSON.parse(last) }; } catch { states[label] = { probeFailed: `${r.status} ${String(r.stderr).slice(-600)}` }; }
@@ -117,6 +118,21 @@ before(async () => {
     oneByte(file);
     await probe(file, commit(`one byte in ${file}`));
   }
+  // THE TAG REPLACE (Truey's R1 on #1281): a later, differing X blessed by an annotated settlement tag, and a replace ref on that
+  // TAG OBJECT naming the pin-equal P instead, so that `blessed()` (which peels through refs/replace) answers P for a blessing of X.
+  git(world, ["checkout", "-q", "-f", "main"]);
+  oneByte("tools/marks-fold.mjs");
+  const X = commit("a later, differing engine, blessed");
+  await probe("TAG", X, { afterTag: (tag) => {
+    const tagObj = git(world, ["rev-parse", tag]);
+    const forged = execFileSync("git", ["-C", world, "mktag"], { encoding: "utf8", env: ENV,
+      input: `object ${P}\ntype commit\ntag ${tag.split("/").pop()}\ntagger fixture <fixture@invalid> 1764460800 +0000\n\nthe same tag, naming P\n` }).trim();
+    git(world, ["replace", tagObj, forged]);
+    states.TAG_PRECONDITION = {
+      tag, real: git(world, ["-c", "core.useReplaceRefs=false", "rev-parse", `${tag}^{commit}`]),
+      throughReplace: git(world, ["for-each-ref", "--format=%(*objectname)", `refs/tags/${tag}`]), X, P,
+    };
+  } });
 });
 
 const skipUnless = (t) => { if (!HAVE) { t.skip("no World clone beside the office"); return true; } return false; };
@@ -125,7 +141,7 @@ const ran = (s, r) => s[r]?.outcome === "ran" && s[r]?.logged === undefined;
 test("the probe ran every state (and what each reach answered, for the record)", (t) => {
   if (skipUnless(t)) return;
   for (const [label, st] of Object.entries(states)) t.diagnostic(`${label}: ${JSON.stringify(st)}`);
-  for (const label of ["OLD", "P", "C", ...FILES]) assert.ok(states[label] && !states[label].probeFailed, `${label}: ${states[label]?.probeFailed}`);
+  for (const label of ["OLD", "P", "C", ...FILES, "TAG"]) assert.ok(states[label] && !states[label].probeFailed, `${label}: ${states[label]?.probeFailed}`);
 });
 
 for (const [label, branch] of [["OLD", "branch 1: an OLDER engine inside the pins' history runs its own code, though it differs from the pin"], ["P", "branch 1: the pins' own commit runs its own code"], ["C", "branch 2: a later commit, closure byte-equal, runs the pinned copy"]]) {
@@ -178,3 +194,31 @@ for (const file of FILES) {
     assert.equal(states[file].wroteUnderPins, false);
   });
 }
+
+// ── TRUEY'S R1 ON #1281: A REPLACE REF ON THE BLESSING'S TAG OBJECT ─────────────────────────────────────────────────────────────
+// LAW (POS-1078 /c): "a later commit runs the pinned copy when its closure is byte-equal, and stops by name when not". The reaches
+// that hand the at rule `blessed().sha` (which peels through refs/replace) must not take a pin-equal P for a blessing of a later,
+// differing X: they hold the blessing to its own ref's commit, read with replacements off, and stop naming the blessing.
+const BLESSED_REACHES = ["storeFold", "stance", "parcelDial", "sparkPlace", "hydrate"];
+
+test("R1 precondition: the replace ref on the blessing's TAG object is live (through refs/replace it peels to P; the tag itself names X)", (t) => {
+  if (skipUnless(t)) return;
+  const pre = states.TAG_PRECONDITION;
+  assert.equal(pre.real, pre.X, "with replacements off, the tag names X");
+  assert.equal(pre.throughReplace, pre.P, "through refs/replace (what blessed() reads), it names P, the pins' commit");
+});
+
+for (const reach of BLESSED_REACHES) {
+  test(`R1 (FALSIFIER): a replace ref on the blessing's TAG object stops ${reach}, naming the blessing, never running P as it`, (t) => {
+    if (skipUnless(t)) return;
+    const s = states.TAG;
+    assert.equal(s[reach]?.outcome, `stop:refs/tags/${states.TAG_PRECONDITION.tag}`, `${LAW}: ${reach} answered ${JSON.stringify(s[reach])}`);
+  });
+}
+
+test("R1 (FALSIFIER): a replace ref on the blessing's TAG object turns the money gate off (no room sold on a blessing it cannot hold) and logs the blessing", (t) => {
+  if (skipUnless(t)) return;
+  const s = states.TAG;
+  assert.equal(s.parcelLaw?.live, false, JSON.stringify(s.parcelLaw));
+  assert.equal(s.parcelLaw?.logged, `refs/tags/${states.TAG_PRECONDITION.tag}`, JSON.stringify(s.parcelLaw));
+});

@@ -518,9 +518,14 @@ function houseAt(clone, handle) {
 
 /** Does the engine at the newest blessing size a household's parcel room? → `{ live, at }`. */
 export async function parcelLawBlessed(worldClone) {
-  const { blessed, materializeAtRef } = await import("./world-branches.mjs");
+  const { blessedHeld, materializeAtRef } = await import("./world-branches.mjs");
+  const { isWorldPinStop: pinStop } = await import("./world-tool.mjs");
   let b;
-  try { b = blessed(worldClone); } catch { return { live: false, at: "the newest blessing (the world clone could not be read)" }; }
+  try { b = blessedHeld(worldClone); }   // POS-1078 (Truey's R1): the blessing's sha is its own ref's commit with replacements off
+  catch (e) {
+    if (pinStop(e)) return { live: false, at: "the newest blessing", stopped: e };   // the door answers 503 world-pin-mismatch
+    return { live: false, at: "the newest blessing (the world clone could not be read)" };
+  }
   if (b?.source !== "settlement" || !b.tag) return { live: false, at: `${b?.ref ?? "main"} (no settlement tag)` };
   try {
     const dir = materializeAtRef(worldClone, b.ref, "tools");

@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { NEWEST_SETTLEMENT_FORMAT, newestSettlementFromRefLines } from "./settlements.mjs";
 import { answerFrom, askRefresher, refresherBehind, replay } from "./world-refresher.mjs";
 import { ENGINE_CHECKOUTS, ownedRoot, pinEntry, pruneSoon, touchUsed } from "./cache-lifecycle.mjs"; // POS-989: the cache prunes itself
-import { gitEnvNoReplace, importWorldTool, importWorldToolAt, importWorldToolAtHead, worldToolAtHeadSaid } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
+import { WorldPinMismatch, gitEnvNoReplace, importWorldTool, importWorldToolAt, importWorldToolAtHead, isWorldPinStop, logWorldPinStop, worldCommitOf, worldToolAtHeadSaid } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
 
 const HOUSEHOLD_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const viewCache = new Map();
@@ -487,6 +487,29 @@ function blessedUncached(repo) {
 /** The READ tier's ref: the newest blessing, or main when there is none (see `blessed`). */
 export function blessedRef(repo) { return blessed(repo).ref; }
 
+// THE BLESSING, HELD TO ITS OWN REF WITH REPLACEMENTS OFF (POS-1078; Truey's R1 on #1281). `blessed()` peels the settlement tag
+// through `for-each-ref %(*objectname)`, which reads through refs/replace: a replace ref on the TAG OBJECT would make its sha a
+// commit the tag does not name (a pin-equal P standing in for a later, differing X), and the at rule, handed that sha, would hold
+// the folder to P's own blobs and run it as the blessing. So every caller that hands the at rule `blessed().sha` asks this first:
+// the ref's commit resolved with replacements off must BE that sha, or the step stops by name. A match is kept per (repo, ref,
+// sha); a mismatch is asked again every time.
+const BLESSING_HELD = new Set();
+export function blessedHeld(repo) {
+  const b = blessed(repo);
+  const key = `${repo}\0${b.ref}\0${b.sha}`;
+  if (BLESSING_HELD.has(key)) return b;
+  const real = worldCommitOf(repo, b.ref);
+  if (real !== b.sha) {
+    const e = new WorldPinMismatch({ file: b.ref, world: String(repo),
+      reason: `the blessing names ${real ?? "no commit git can read"} with replacements off, and ${b.sha} through refs/replace` });
+    logWorldPinStop(e);   // said by name here, whatever the caller does next (a fail-closed gate included)
+    throw e;
+  }
+  if (BLESSING_HELD.size >= 512) BLESSING_HELD.delete(BLESSING_HELD.values().next().value);
+  BLESSING_HELD.add(key);
+  return b;
+}
+
 /** The READ tier's sha — what the store must be hydrated at to be fresh. */
 export function blessedSha(repo) { return blessed(repo).sha; }
 
@@ -639,8 +662,10 @@ export async function importBlessedWorldTool(repo, file) {
   const root = String(repo);
   if (!existsSync(join(root, ".git"))) return importWorldTool(root, file);
   let dir, sha;
-  try { sha = blessed(root).sha; dir = materializeAtRef(root, sha, "tools"); }
+  try { sha = blessedHeld(root).sha; dir = materializeAtRef(root, sha, "tools"); }
   catch (e) {
+    // a blessing that is not its own ref's commit (Truey's R1) stops by name; it never falls back to the tree
+    if (isWorldPinStop(e)) { logWorldPinStop(e); throw e; }
     if (!engineFallbackSaid.has(root)) {
       engineFallbackSaid.add(root);
       console.error(`[world] engine at the blessing could not be materialised for ${root} (${String(e?.message ?? e).slice(0, 120)}) — falling back to its working tree, under the World pins' rule at its HEAD`);
