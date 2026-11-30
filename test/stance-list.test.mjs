@@ -71,7 +71,7 @@ git("add", "-A");
 git("commit", "-qm", "canon");
 pinFixtureWorld(repo);   // POS-1078: this stand-in World is one the office has pinned
 
-const alpha ={ household: "alpha", handles: new Set(["alpha"]) };
+const alpha = { household: "alpha", handles: new Set(["alpha"]) };
 
 let dbPath, pen, n = 0;
 const freshPen = () => { pen = installActsPen(); resetStanceGeometry(); };

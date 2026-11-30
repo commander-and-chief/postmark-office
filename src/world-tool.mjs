@@ -295,7 +295,9 @@ export function worldToolAtHead(clone, name, { root = pinRoot(), materialize = n
 // caller then stops that step as it stops for an engine it cannot load.
 /** Logs a pin stop's own sentence and the World folder it read; anything else is left to its caller. */
 export function logWorldPinStop(e) {
-  if (isWorldPinStop(e)) console.error(`[world-tool] ${e.message}${e.world ? ` (the World read at ${e.world})` : ""}`);
+  if (!isWorldPinStop(e) || e.said === true) return;   // once per stop: the loader says it, a door's answer does not say it again (Truey's nit on #1281)
+  e.said = true;
+  console.error(`[world-tool] ${e.message}${e.world ? ` (the World read at ${e.world})` : ""}`);
 }
 
 const said = (fn) => { try { return fn(); } catch (e) { logWorldPinStop(e); throw e; } };
