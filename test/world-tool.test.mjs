@@ -310,3 +310,30 @@ test("--covers (coverage): equal is covered, naming every file it compared; a di
   assert.equal(grown.covered, false);
   assert.ok(grown.differ.some((d) => d.file === "tools/extra.mjs" && d.pin === null));
 });
+
+test("--covers, the CLI: the office ref defaults to the sha the release names; an unreachable release is 2, never covered", async (t) => {
+  const clone = join(ROOT, "world-clone");
+  if (!existsSync(join(clone, ".git"))) return t.skip("no World clone beside the office");
+  const { createServer } = await import("node:http");
+  const { execFile } = await import("node:child_process");
+  const head = execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const server = createServer((req, res) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ deployed: true, tag: "release/test", sha: head })); });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  const run = (args) => new Promise((done) => execFile(process.execPath, [join(ROOT, "tools", "world-pins.mjs"), "--covers", ...args], { cwd: ROOT, encoding: "utf8", timeout: 60000 },
+    (e, stdout, stderr) => done({ code: e ? e.code : 0, out: `${stdout}${stderr}`.trim() })));
+  try {
+    // the clone's HEAD against the pins the office at the release holds: equal is 0, different is 1, either names its files
+    // the answer the CLI must give, derived in-process from the same two inputs (the clone at HEAD, the office's pins at HEAD)
+    const pinsAtHead = JSON.parse(execFileSync("git", ["-C", ROOT, "show", `${head}:src/world-pins/PINS.json`], { encoding: "utf8" }));
+    const want = coverage((p) => execFileSync("git", ["-C", clone, "show", `HEAD:${p}`]), pinsAtHead, { worldRef: "HEAD", officeRef: head }).covered ? 0 : 1;
+    const r = await run(["HEAD", "--world", clone, "--release", `http://127.0.0.1:${port}/api/release`]);
+    assert.equal(r.code, want, r.out);
+    assert.match(r.out, new RegExp(`the office ${head}`), "the office ref is the sha the release named");
+    assert.match(r.out, /claim-instant\.mjs.*marks-fold\.mjs.*region-outsiders\.mjs/, "it names the files it compared");
+  } finally { await new Promise((r) => server.close(r)); }
+  // the same port, now closed: the release cannot be read
+  const down = await run(["HEAD", "--world", clone, "--release", `http://127.0.0.1:${port}/api/release`]);
+  assert.equal(down.code, 2, down.out);
+  assert.match(down.out, /could not read the live release/);
+});
