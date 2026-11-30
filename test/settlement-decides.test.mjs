@@ -358,6 +358,47 @@ test("7 · POS-1293 · A TAKE-AND-DROP BETWEEN TWO UNHELD SNAPSHOTS: the backed 
   assert.ok((await sealedSlugs(WIN + 1)).includes("sable/the-drop"), "and the seal still holds it");
 });
 
+// ── POS-1293 (fix): A THING IS JUDGED ON ITS CURRENT OWNER'S GROUND, ACROSS HOUSEHOLDS ───────────────────────────────────
+//
+// The World's fold judges a thing owned apart from its maker on its OWNER's ground (marks-fold.mjs: `_cred = credHh(ownedBy(mk) ??
+// household)`; "the owner, not the maker, is whose ground a thing is judged on", LOGOS classes.md). The store keeps `marks.owner` and
+// `household` as the MAKER's (authorship, the amendment's authority) and the recorded owner in `data.owned_by`. The same-household
+// fixtures above (sable and rei are both rabbit's) cannot tell the two apart: this one gives the owner a different house.
+//   sable (house rabbit) made three things and gave each to ono (house otter); all three are registered `home`, unheld, backing 0:
+//   gift        standing on ONO's parcel (x 10000) → owner's own ground: home, KEPT. (Judged on the maker it walked market: taken.)
+//   loan        standing off any parcel (x 10200)   → the same pinned verdict as any ground that is not the owner's: market, TAKEN.
+//   misplaced   standing on SABLE's parcel (x 9208) → the MAKER's ground is not the owner's: market, TAKEN. (Judged on the maker: home, kept.)
+const CROSS = [["sable/the-gift", 10000], ["sable/the-loan", 10200], ["sable/the-misplaced", 9208]];
+
+async function seedCross() {
+  await seed();
+  await owner(async (c) => {
+    await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('otter', 1, 'Otter', ARRAY['ono'], '2026-08-01', 'ono', '[]')`);
+    await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('ono', 'ono', 206, '2026-08-01')");
+    await mark(c, "ono/otter-parcel", "ono", "hh:otter", 10000, {}, { kind: "parcel", ext: { w: 25, h: 25 } });   // otter's own ground
+    let { rows: [{ top }] } = await c.query("SELECT coalesce(max(ord), -1) AS top FROM settlement_publications");
+    for (const [slug, x] of CROSS) {
+      await mark(c, slug, "sable", "hh:rabbit", x, { owned_by: "ono" });
+      await c.query("INSERT INTO settlement_publications (slug, class, stale, ord, from_window) VALUES ($1, 'home', false, $2, 0)", [slug, Number(++top)]);
+    }
+  });
+}
+
+test("8 · POS-1293 · THE OWNER'S OWN GROUND, ACROSS HOUSEHOLDS: a thing given to another house and standing on that house's parcel at ✦0 is kept; off the owner's ground (the maker's included) the same verdict takes it; the maker stays the maker", { skip }, async () => {
+  await seedCross();
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  const m = await marksBy();
+  assert.equal(m["sable/the-gift"], "standing", "on its owner's own ground at zero backing: home, never taken");
+  assert.equal(m["sable/the-loan"], "settlement-unpublish", "off every parcel: the walk says market for its owner, and the verdict takes it");
+  assert.equal(m["sable/the-misplaced"], "settlement-unpublish", "on the MAKER's parcel, not the owner's: market for its owner");
+  const rows = await read("SELECT slug, owner, household, data->>'tier' AS tier, data->>'owned_by' AS owned_by FROM marks WHERE slug = ANY($1) ORDER BY slug", [CROSS.map(([s]) => s)]);
+  const gift = rows.find((x) => x.slug === "sable/the-gift");
+  assert.deepEqual([gift.owner, gift.household, gift.owned_by, gift.tier], ["sable", "hh:rabbit", "ono", "home"], "authorship and the maker's household are untouched; only the standing reads the owner");
+  assert.deepEqual((await receiptOf()).unpublished.filter((s) => s.startsWith("sable/the-")).sort(), ["sable/the-lamp", "sable/the-loan", "sable/the-misplaced"]);
+  assert.ok((await live()).some(([s]) => s === "sable/the-gift") && !(await live()).some(([s]) => s === "sable/the-loan"));
+});
+
 // ── the cutover's seed (publications-seed.mjs) ──────────────────────────────
 
 const SEED = join(ROOT, "world2", "tools", "publications-seed.mjs");
