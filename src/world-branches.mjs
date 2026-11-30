@@ -514,7 +514,10 @@ const PEELED = new Map();
 function peeledCommit(repo, ref) {
   const key = /^[0-9a-f]{40}$/.test(String(ref)) ? `${repo}\0${ref}` : null;
   if (key && PEELED.has(key)) return PEELED.get(key);
-  const sha = git(repo, ["rev-parse", `${ref}^{commit}`], { env: gitEnvNoReplace() }).trim();   // POS-1078 (Rivet's P2a): replacements off
+  // A plain question, so the refresher can answer it from memory (world-refresher.mjs). A replace ref cannot pass through
+  // here unseen: the at rule re-resolves the commit with replacements off and holds the materialised folder to that real
+  // commit's blobs (world-tool.mjs § worldToolAt, Rivet's P2a); only the CONTENT reads below run with replacements off.
+  const sha = git(repo, ["rev-parse", `${ref}^{commit}`]).trim();
   if (key) { if (PEELED.size >= 512) PEELED.delete(PEELED.keys().next().value); PEELED.set(key, sha); }
   return sha;
 }
