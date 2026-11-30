@@ -386,6 +386,40 @@ test("--covers (coverage): equal is covered, naming every file it compared; a di
   assert.ok(grown.differ.some((d) => d.file === "tools/extra.mjs" && d.pin === null));
 });
 
+// Truey's F1 on #1281: "--covers answers covered, exit 0, when the office's PINS.json can't be read". LAW (the tool's own
+// header): "2 could not tell … never 'covered' on a read that failed". Only a PINS.json git LISTS as absent is "pins no World code".
+test("--covers: an office ref whose PINS.json git lists as ABSENT is covered (0); one that does not parse, or whose blob cannot be read, is 2, never covered", async () => {
+  const h = history();
+  const office = join(h.base, "office");
+  mkdirSync(office);
+  const o = (...a) => execFileSync("git", ["-C", office, ...a], { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const commit = (files, m) => { for (const [p, text] of Object.entries(files)) { mkdirSync(dirname(join(office, p)), { recursive: true }); writeFileSync(join(office, p), text); } o("add", "-A"); o("commit", "-q", "-m", m); return o("rev-parse", "HEAD"); };
+  o("init", "-q", "-b", "main");
+  const none = commit({ "README.md": "an office before POS-1078\n" }, "no pins");
+  const broken = commit({ "src/world-pins/PINS.json": "{ not json" }, "a PINS.json that does not parse");
+  const good = commit({ "src/world-pins/PINS.json": readFileSync(join(h.pins, "PINS.json"), "utf8") }, "the pins");
+  // a blob git cannot produce (the Truey's partial clone): the listing names it, the object is gone
+  const lost = commit({ "src/world-pins/PINS.json": readFileSync(join(h.pins, "PINS.json"), "utf8") + " " }, "the pins, a blob to lose");
+  const lostBlob = o("rev-parse", `${lost}:src/world-pins/PINS.json`);
+  rmSync(join(office, ".git", "objects", lostBlob.slice(0, 2), lostBlob.slice(2)));
+  const { main } = await import("../tools/world-pins.mjs");
+  const run = async (officeRef) => {
+    const said = [];
+    const [log, err] = [console.log, console.error];
+    console.log = (...a) => said.push(a.join(" ")); console.error = (...a) => said.push(a.join(" "));
+    try { return { code: await main(["--covers", h.C, "--office", officeRef, "--world", h.repo], { officeRoot: office }), said: said.join("\n") }; }
+    finally { [console.log, console.error] = [log, err]; }
+  };
+  const a = await run(none);
+  assert.equal(a.code, 0, a.said); assert.match(a.said, /pins no World code \(git lists no src\/world-pins\/PINS\.json/);
+  const b = await run(broken);
+  assert.equal(b.code, 2, `a PINS.json that does not parse is "could not tell", never covered: ${b.said}`); assert.doesNotMatch(b.said, /^covered/m);
+  const c = await run(lost);
+  assert.equal(c.code, 2, `a blob git cannot produce is "could not tell", never covered: ${c.said}`); assert.doesNotMatch(c.said, /^covered/m);
+  const d = await run(good);
+  assert.equal(d.code, 0, `the control: readable pins equal to the World at C are covered: ${d.said}`); assert.match(d.said, /^covered: .* in all 3 files/m);
+});
+
 test("--list, the CLI SHIPPING names: every pinned World path, one a line, then `world <commit>`; at an office ref too; 2 when PINS.json cannot be read", () => {
   const list = (args) => spawnSync(process.execPath, [join(ROOT, "tools", "world-pins.mjs"), "--list", ...args], { cwd: ROOT, encoding: "utf8" });
   const pins = readPins(WORLD_PIN_ROOT);

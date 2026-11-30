@@ -21,7 +21,7 @@
 // --check  every pinned file's bytes hash to the blob PINS.json names, each
 //          closure is complete, and every module is pinned. With --world, also
 //          every blob equals the World repo's at PINS.json's commit. Exit 0
-//          green, 1 a named difference.
+//          green, 1 a named difference, 2 the office's PINS.json could not be read.
 // --covers THE MERGER'S CHECK (POS-1078 /c, "the World waits"): is the World at
 //          <world ref> (read from --world, default the office's world-clone/)
 //          covered by the pins of the office at <office ref>? It compares the
@@ -32,7 +32,8 @@
 //          at <office ref> (read from this office repo's git). <office ref>
 //          defaults to the sha the live release names (GET <release>, default
 //          https://postmark.town/api/release). One line, and the exit: 0 covered
-//          (or the office pins no World code), 1 not covered (the first file
+//          (or the office pins no World code: git LISTS no PINS.json at that
+//          ref; a listing or a read that fails is 2), 1 not covered (the first file
 //          that differs, and how many do), 2 could not tell (a ref git cannot
 //          read, an unreachable release): never "covered" on a read that failed.
 // --list   the pinned files, one World path per line (tools/marks-fold.mjs …),
@@ -125,9 +126,22 @@ export function coverage(worldRead, pins, { worldRef, officeRef }) {
 export const RELEASE_URL = "https://postmark.town/api/release";
 const OFFICE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-async function covers(arg, git) {
+/** The office's World pins at <officeSha>: `{ pins }`, `{ absent: true }` (git lists no PINS.json there: the office pins no World code), or `{ unread: <why> }` for any read that failed: a listing that failed, a blob git could not produce, a PINS.json that does not parse or names no files or World commit (Truey's F1 on #1281: never "covered" on a failed read). */
+export function officePinsAt(officeRoot, officeSha, git) {
+  let listed;
+  try { listed = git(officeRoot, ["ls-tree", officeSha, "--", "src/world-pins/PINS.json"]).toString(); }
+  catch (e) { return { unread: `git could not list src/world-pins/ at ${officeSha.slice(0, 12)} (${String(e?.message ?? e).split("\n")[0]})` }; }
+  if (!listed.trim()) return { absent: true };
+  try {
+    const pins = JSON.parse(git(officeRoot, ["show", `${officeSha}:src/world-pins/PINS.json`]).toString());
+    if (!pins?.files || typeof pins.files !== "object" || !/^[0-9a-f]{40}$/.test(String(pins.world_commit ?? ""))) throw new Error("it names no files or no World commit");
+    return { pins };
+  } catch (e) { return { unread: `src/world-pins/PINS.json at ${officeSha.slice(0, 12)} could not be read (${String(e?.message ?? e).split("\n")[0]})` }; }
+}
+
+async function covers(arg, git, { officeRoot: OFFICE_ROOT_HERE = OFFICE_ROOT } = {}) {
   const worldRef = arg("--covers");
-  const world = arg("--world") ?? join(OFFICE_ROOT, "world-clone");
+  const world = arg("--world") ?? join(OFFICE_ROOT_HERE, "world-clone");
   if (!worldRef) { console.error("usage: world-pins.mjs --covers <world ref> [--office <office ref>] [--world <world checkout>] [--release <url>]"); return 2; }
   let officeRef = arg("--office");
   if (!officeRef) {
@@ -143,14 +157,15 @@ async function covers(arg, git) {
     }
   }
   let officeSha;
-  try { officeSha = git(OFFICE_ROOT, ["rev-parse", "--verify", "-q", `${officeRef}^{commit}`]).toString().trim(); }
+  try { officeSha = git(OFFICE_ROOT_HERE, ["rev-parse", "--verify", "-q", `${officeRef}^{commit}`]).toString().trim(); }
   catch { console.error(`world-pins: this office repo cannot read ${officeRef} (fetch it first)`); return 2; }
-  let pins;
-  try { pins = JSON.parse(git(OFFICE_ROOT, ["show", `${officeSha}:src/world-pins/PINS.json`]).toString()); }
-  catch {
-    console.log(`covered: the office ${officeRef} pins no World code (no src/world-pins/PINS.json at ${officeSha.slice(0, 12)}), so no World change stops it`);
+  const at = officePinsAt(OFFICE_ROOT_HERE, officeSha, git);
+  if (at.absent) {
+    console.log(`covered: the office ${officeRef} pins no World code (git lists no src/world-pins/PINS.json at ${officeSha.slice(0, 12)}), so no World change stops it`);
     return 0;
   }
+  if (at.unread) { console.error(`world-pins: ${at.unread}; not covered as far as anyone can tell`); return 2; }
+  const { pins } = at;
   let worldSha;
   try { worldSha = git(world, ["rev-parse", "--verify", "-q", `${worldRef}^{commit}`]).toString().trim(); }
   catch { console.error(`world-pins: the World checkout ${world} cannot read ${worldRef} (fetch it first)`); return 2; }
@@ -161,17 +176,18 @@ async function covers(arg, git) {
   return c.covered ? 0 : 1;
 }
 
-async function main(argv) {
+/** The CLI. `officeRoot` (the office repository its --office refs are read from) is the test's seam; the CLI's own is this office. */
+export async function main(argv, { officeRoot = OFFICE_ROOT } = {}) {
   const arg = (n) => { const i = argv.indexOf(n); return i === -1 ? null : argv[i + 1]; };
   const git = (world, args) => execFileSync("git", ["-C", world, ...args], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] });
   const root = WORLD_PIN_ROOT;
-  if (argv.includes("--covers")) return covers(arg, git);
+  if (argv.includes("--covers")) return covers(arg, git, { officeRoot });
   if (argv.includes("--list")) {
     const office = arg("--office");
     let pins;
     try {
       pins = JSON.parse(office
-        ? git(OFFICE_ROOT, ["show", `${office}:src/world-pins/PINS.json`]).toString()
+        ? git(officeRoot, ["show", `${office}:src/world-pins/PINS.json`]).toString()
         : readFileSync(join(root, "PINS.json"), "utf8"));
       if (!pins?.files || typeof pins.files !== "object" || !/^[0-9a-f]{40}$/.test(String(pins.world_commit ?? ""))) throw new Error("it names no files or no World commit");
     } catch (e) {
@@ -203,7 +219,10 @@ async function main(argv) {
     const worldBlob = world ? (commit, p) => {
       try { return git(world, ["rev-parse", `${commit}:${p}`]).toString().trim(); } catch { return null; }
     } : undefined;
-    const problems = checkWorldPins(root, { worldBlob });
+    // the office's own PINS.json unreadable is "could not tell" (2), never a named difference (1) (Truey's F1 on #1281, the same shape)
+    let problems;
+    try { problems = checkWorldPins(root, { worldBlob }); }
+    catch (e) { console.error(`world-pins: the office's World pins could not be read (${String(e?.message ?? e).split("\n")[0]})`); return 2; }
     for (const p of problems) console.error(`world-pins: ${p}`);
     if (problems.length) return 1;
     const pins = JSON.parse(readFileSync(join(root, "PINS.json"), "utf8"));
