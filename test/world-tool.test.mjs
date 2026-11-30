@@ -22,7 +22,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { gitBlobSha, readPins } from "../src/town-tool.mjs";
-import { WORLD_MODULES, WORLD_PIN_ROOT, WORLD_PIN_STOP_HINT, WorldPinMismatch, WorldToolUnpinned, importWorldTool, isWorldPinStop, worldTool, worldToolAt, worldToolAtHead } from "../src/world-tool.mjs";
+import { WORLD_MODULES, WORLD_PIN_ROOT, WORLD_PIN_STOP_HINT, WorldPinMismatch, WorldToolUnpinned, importWorldTool, isWorldPinStop, worldTool, worldToolAt, worldToolAtHead, ancestorOfWorldPin, forgetWorldGitAnswers } from "../src/world-tool.mjs";
 import { checkWorldPins, collectWorld, coverage, worldManifest } from "../tools/world-pins.mjs";
 import { materializeAtRef } from "../src/world-branches.mjs";
 
@@ -244,6 +244,62 @@ test("AT RULE, branch 1: a module ABSENT at the commit and in the folder (an old
   const p = worldToolAt(repo, sha, "consent.mjs", { root: pins });
   assert.equal(p, join(repo, "tools", "consent.mjs"), "the commit's own (absent) file, not a stop");
   await assert.rejects(import(pathToFileURL(p).href), (e) => e.code === "ERR_MODULE_NOT_FOUND" && !isWorldPinStop(e));
+});
+
+// ── A COMMIT'S ANSWERS ARE KEPT, AND ONLY A COMMIT'S (Jetto's review of POS-1078, 2026-11-30) ──────────────────────────────
+
+test("KEPT: a warm call asks git nothing (the ancestry verdict, the commit's blobs and a full sha's commit are kept)", async () => {
+  const h = history();
+  forgetWorldGitAnswers();
+  const { createRequire, syncBuiltinESMExports } = await import("node:module");
+  const cp = createRequire(import.meta.url)("node:child_process");
+  const real = cp.spawnSync;
+  let spawns = 0;
+  cp.spawnSync = function (...a) { spawns++; return real.apply(this, a); };
+  syncBuiltinESMExports();
+  try {
+    h.at(h.A);
+    worldToolAt(h.repo, h.A, "marks-fold.mjs", { root: h.pins });
+    const cold = spawns;
+    spawns = 0;
+    for (let i = 0; i < 5; i++) worldToolAt(h.repo, h.A, "marks-fold.mjs", { root: h.pins });
+    assert.ok(cold > 0, `the first call asked git (${cold})`);
+    assert.equal(spawns, 0, `five warm calls asked git ${spawns} time(s)`);
+  } finally { cp.spawnSync = real; syncBuiltinESMExports(); }
+});
+
+test("KEPT, NEVER A FAILURE: 'git could not tell' (128) is asked again, and answers once the repository can", () => {
+  const h = history();
+  forgetWorldGitAnswers();
+  // a repository holding A but not P, the pins' commit
+  const other = join(h.base, "partial");
+  mkdirSync(other);
+  const o = (...a) => execFileSync("git", ["-C", other, ...a], { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  o("init", "-q", "-b", "main");
+  o("fetch", "-q", h.repo, `${h.A}:refs/heads/a`);
+  assert.equal(ancestorOfWorldPin(other, h.A, { root: h.pins }), 128, "the pins' commit is not here: git cannot tell");
+  o("fetch", "-q", h.repo, `${h.P}:refs/heads/p`);
+  assert.equal(ancestorOfWorldPin(other, h.A, { root: h.pins }), 0, "asked again, and now inside: 128 was never kept");
+});
+
+test("KEPT, NEVER ANOTHER SHA'S: two commits of one repository each answer with their own blobs and their own verdict", () => {
+  const h = history();
+  forgetWorldGitAnswers();
+  // P's blobs are kept first; a folder of P's bytes then claimed as A (whose marks-fold differs) must still be held to A's
+  assert.equal(worldToolAt(h.at(h.P), h.P, "marks-fold.mjs", { root: h.pins }), join(h.repo, "tools", "marks-fold.mjs"));
+  assert.throws(() => worldToolAt(h.repo, h.A, "marks-fold.mjs", { root: h.pins }), (e) => e instanceof WorldPinMismatch && e.file === "tools/marks-fold.mjs" && e.worldCommit === h.A);
+  // and C's verdict (after the pin) is not D's: D still stops on its geometry
+  assert.equal(worldToolAt(h.at(h.C), h.C, "marks-fold.mjs", { root: h.pins }), join(h.pins, "tools", "marks-fold.mjs"));
+  assert.throws(() => worldToolAt(h.at(h.D), h.D, "marks-fold.mjs", { root: h.pins }), (e) => e instanceof WorldPinMismatch && e.file === "tools/geometry.mjs");
+});
+
+test("KEPT, BUT THE FOLDER IS HASHED EVERY CALL: an edit after the commit's answers were kept still stops", () => {
+  const h = history();
+  forgetWorldGitAnswers();
+  h.at(h.A);
+  worldToolAt(h.repo, h.A, "marks-fold.mjs", { root: h.pins });   // A's answers are now kept
+  writeFileSync(join(h.repo, "tools", "geometry.mjs"), 'export const ring = "edited after";\n');
+  assert.throws(() => worldToolAt(h.repo, h.A, "marks-fold.mjs", { root: h.pins }), (e) => e instanceof WorldPinMismatch && e.file === "tools/geometry.mjs");
 });
 
 test("AT RULE: a repo that cannot place the pins' commit (exit 128) goes through the pins, never 'inside'", () => {
