@@ -640,7 +640,7 @@ export async function importBlessedWorldTool(repo, file) {
       engineFallbackSaid.add(root);
       console.error(`[world] engine at the blessing could not be materialised for ${root} (${String(e?.message ?? e).slice(0, 120)}) — falling back to its working tree, under the World pins' rule at its HEAD`);
     }
-    return importWorldToolAtHead(root, file);
+    return importWorldToolAtHead(root, file, { materialize: materializeAtRef });   // Truey's F4: HEAD's bytes by sha, not the live tree
   }
   return importWorldToolAt(dir, sha, file, { gitRepo: root });
 }
@@ -929,7 +929,9 @@ export function foldedStateAtRef(repo, ref, { stakes = null } = {}) {
     // HEAD (src/world-tool.mjs): inside the pins' history, the clone's own; after it, the pinned copy, or a stop by name.
     // The pinned copy is safe as a child because every path is named below and --no-write is passed: its own folder (its
     // ROOT) is never read or written.
-    const fold = worldToolAtHeadSaid(repo, "marks-fold.mjs");
+    // Truey's F4: inside the pins' history the child runs HEAD's marks-fold materialised by sha, the bytes the check held,
+    // never the live tree a draft checkout can change before the child starts (the forecast takes no lock)
+    const fold = worldToolAtHeadSaid(repo, "marks-fold.mjs", { materialize: materializeAtRef });
     const args = [
       fold,
       "--marks-dir", join(dir, "WORLD", "marks"),

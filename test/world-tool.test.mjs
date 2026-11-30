@@ -327,6 +327,22 @@ test("AT RULE at HEAD (a working tree): a stale draft older than the pin runs as
   assert.throws(() => worldToolAtHead(h.repo, "marks-fold.mjs", { root: h.pins }), (e) => e instanceof WorldPinMismatch && e.file === "tools/consent.mjs" && e.worldCommit === h.A, "the working files must be HEAD's");
 });
 
+// Truey's F4 on #1281: "branch 1 on a working tree checks the files and then loads them". LAW (this module's header, the town's
+// reason): "a pinned copy cannot change between the check and the load". With a materialiser, branch 1 hands back HEAD's bytes BY SHA.
+test("AT RULE at HEAD, branch 1 with a materialiser: the path is HEAD's tools/ by sha, outside the live tree, and a later checkout cannot change it", () => {
+  const h = history();
+  h.at(h.A);
+  const p = worldToolAtHead(h.repo, "marks-fold.mjs", { root: h.pins, materialize: materializeAtRef });
+  assert.ok(!resolve(p).startsWith(resolve(h.repo)), `not the live tree: ${p}`);
+  const atA = readFileSync(p, "utf8");
+  assert.match(atA, /"older"/, "HEAD's (A's) own bytes");
+  h.at(h.D);   // the clone moves on: a draft checkout between the check and the child's load
+  assert.equal(readFileSync(p, "utf8"), atA, "the loaded bytes are the checked bytes");
+  // and after the pin it is still the pinned copy (the materialiser is only branch 1's)
+  h.at(h.C);
+  assert.equal(worldToolAtHead(h.repo, "marks-fold.mjs", { root: h.pins, materialize: materializeAtRef }), join(h.pins, "tools", "marks-fold.mjs"));
+});
+
 test("AT RULE at HEAD: a folder git cannot name a commit for stops by name", () => {
   const f = fixture(WORLD);
   try {

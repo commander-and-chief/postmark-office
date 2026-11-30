@@ -267,13 +267,24 @@ export function worldToolAt(dir, commit, name, { gitRepo = dir, root = pinRoot()
   return worldTool(dir, name, { root });
 }
 
-/** worldToolAt for a working tree: the commit is the clone's HEAD, and its working files must be HEAD's blobs. */
-export function worldToolAtHead(clone, name, { root = pinRoot() } = {}) {
+/**
+ * worldToolAt for a working tree: the commit is the clone's HEAD, and its working files must be HEAD's blobs.
+ * THE BYTES CHECKED ARE THE BYTES LOADED (Truey's F4 on #1281): a working tree moves under a running office (the write pen
+ * parks the shared clone on draft branches), so with a `materialize(repo, sha, subdir)` (world-branches § materializeAtRef)
+ * the first branch hands back HEAD's tools/ materialised BY SHA, an immutable folder held to git's blobs, never the live
+ * tree. Where that materialisation fails, the working files (held just above) load, as before this rule.
+ */
+export function worldToolAtHead(clone, name, { root = pinRoot(), materialize = null } = {}) {
   const rel = relOf(name);
   const sha = worldCommitOf(clone, "HEAD");
   if (!sha) throw new WorldPinMismatch({ file: rel, reason: "git cannot name the commit its working tree stands on", world: clone });
   heldToCommit(clone, clone, sha, rel);
-  return ancestorOfWorldPin(clone, sha, { root }) === 0 ? join(clone, rel) : worldTool(clone, name, { root });
+  if (ancestorOfWorldPin(clone, sha, { root }) !== 0) return worldTool(clone, name, { root });
+  if (!materialize) return join(clone, rel);
+  let dir;
+  try { dir = materialize(clone, sha, "tools"); } catch { return join(clone, rel); }
+  heldToCommit(dir, clone, sha, rel);
+  return join(dir, rel);
 }
 
 // ── saying the stop ─────────────────────────────────────────────────────────
