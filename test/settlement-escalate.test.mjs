@@ -26,6 +26,9 @@ import {
   isPrintoutRefusal, isHarmWarning, isTagWarning, isSealBlocked, isPreflightWarning,
 } from "../deploy/settlement-escalate.mjs";
 import { preflightWords } from "../src/settlement-preflight.mjs";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const REPO = "postmark-town/postmark";
 
@@ -542,4 +545,16 @@ test("POS-1292 · a FUNDED wrong removal is the seal-blocked veto, in its own wo
   assert.match(s.calls.find((c) => c.method === "POST").body.body, /the crossing paid the town's return/);
   // and a funded block is not a preflight warning
   assert.equal(isPreflightWarning(FUNDED_BLOCK), false);
+});
+
+// POS-1292 review (FIX): the two late exits after the seal step file the warnings their receipt carries. A SOURCE PIN, not a run: it
+// reads deploy/settlement-auto.sh and holds the call after that exit's receipt is written and before it leaves; the shell path itself
+// is not exercised end to end here (the bottle's seal stub is not this lane's).
+test("POS-1292 · settlement-auto.sh files the preflight warnings on the seal-refused exit and on publish_main's race exit, after each receipt and before each exit (source pin)", () => {
+  const sh = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "deploy", "settlement-auto.sh"), "utf8");
+  const between = (from, to) => { const i = sh.indexOf(from); assert.ok(i >= 0, `no ${from}`); const j = sh.indexOf(to, i); assert.ok(j > i, `no ${to} after ${from}`); return sh.slice(i, j); };
+  assert.match(between('report refused "the saved decisions could not be sealed', "recurring_check; exit 1"), /\n\s*preflight_escalate\n/, "the seal-refused exit");
+  assert.match(between('report race "world main moved underneath the printout', "exit 2"), /\n\s*preflight_escalate\n/, "the race exit");
+  // the escalation reads the receipt only, and files only when a record carries warning words
+  assert.match(sh, /preflight_escalate\(\) \{\n[^}]*r\.seal&&r\.seal\.preflight[^}]*w&&w\.words[^}]*escalate --class preflight-warning --receipt "\$OUT"/);
 });

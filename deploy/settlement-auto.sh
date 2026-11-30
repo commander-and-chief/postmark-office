@@ -399,6 +399,8 @@ if ! (cd "$OFFICE" && node "$OFFICE/world2/tools/settlement-seal.mjs" \
     report refused "the saved decisions could not be sealed: $(refusal_of "$SEAL_JSON" "$WORK/seal.err")"
     echo "[settlement-auto] SEAL REFUSED — nothing is printed" >&2
     cat "$SEAL_JSON" >&2 2>/dev/null || true; cat "$WORK/seal.err" >&2
+    # an earlier decision in this pass may have warned, paid and sealed before the refusal: its warnings ride the refused answer
+    preflight_escalate
   fi
   recurring_check; exit 1
 fi
@@ -563,6 +565,9 @@ publish_main() {
     else
       git -C "$CLONE" rebase --abort >/dev/null 2>&1 || true
       report race "world main moved underneath the printout — rerun"
+      # the seal step has paid and sealed by now: the rerun never asks those decisions again and overwrites this receipt, so their
+      # preflight warnings are filed here or nowhere (POS-1292 review)
+      preflight_escalate
       echo "[settlement-auto] RACE on main — rerun" >&2; exit 2
     fi
   }

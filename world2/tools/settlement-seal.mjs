@@ -97,26 +97,41 @@ export async function sealSaved(client, { through, townClone = null, write = nul
     return withWarnings({ status: "dry", sealed: [], would });
   }
   const sealed = [];
-  for (const d of due) {
-    const returns = parse(d.town_returns) ?? [];
-    let paid = null;
-    if (returns.length) {
-      const pre = await ask(d);
-      const keep = pre?.status === "disagrees" ? pre.keeps : [];
-      // Without a writer (SETTLEMENT_DRY set to anything, or no --town-returns) nothing is paid and the gate alone decides, as on
-      // w48: a mark with stamps still on it holds the return, and its seal waits. Refund before removal (POS-1138).
-      const settled = await settleTownReturns({ targets: returns, removal: removalOf(d.settlement), date: d.day, townClone, write, read, keep });
-      if (settled.held.length) {
-        return withWarnings({ status: "blocked", sealed, blocked: blockedOf(d, { ...settled, ...(write ? {} : { not_written: why ?? "this run writes no town return" }) }, pre),
-          waiting: due.filter((x) => Number(x.settlement) > Number(d.settlement)).map((x) => ({ window: Number(x.window_id), settlement: Number(x.settlement) })) });
+  // A LATER REFUSAL KEEPS THE EARLIER WARNINGS (POS-1292 review): a decision that warned has paid and sealed, so no later crossing asks
+  // it again; a seal refused after it carries its warnings on the error, for the refused answer (§ refusedAnswer) and the receipt
+  try {
+    for (const d of due) {
+      const returns = parse(d.town_returns) ?? [];
+      let paid = null;
+      if (returns.length) {
+        const pre = await ask(d);
+        const keep = pre?.status === "disagrees" ? pre.keeps : [];
+        // Without a writer (SETTLEMENT_DRY set to anything, or no --town-returns) nothing is paid and the gate alone decides, as on
+        // w48: a mark with stamps still on it holds the return, and its seal waits. Refund before removal (POS-1138).
+        const settled = await settleTownReturns({ targets: returns, removal: removalOf(d.settlement), date: d.day, townClone, write, read, keep });
+        if (settled.held.length) {
+          return withWarnings({ status: "blocked", sealed, blocked: blockedOf(d, { ...settled, ...(write ? {} : { not_written: why ?? "this run writes no town return" }) }, pre),
+            waiting: due.filter((x) => Number(x.settlement) > Number(d.settlement)).map((x) => ({ window: Number(x.window_id), settlement: Number(x.settlement) })) });
+        }
+        // past the gate: a disagreement here paid nothing back on the marks the World keeps (none carried stamps), so it warns
+        warn(pre);
+        paid = paidOf(settled);
       }
-      // past the gate: a disagreement here paid nothing back on the marks the World keeps (none carried stamps), so it warns
-      warn(pre);
-      paid = paidOf(settled);
+      sealed.push({ ...(await sealOne(q, d)), ...(paid ? { town_return: paid } : {}) });
     }
-    sealed.push({ ...(await sealOne(q, d)), ...(paid ? { town_return: paid } : {}) });
+  } catch (e) {
+    if (warnings.length && e && typeof e === "object") e.preflight = warnings;
+    throw e;
   }
   return withWarnings({ status: sealed.length ? "sealed" : "nothing-to-seal", sealed });
+}
+
+/** The CLI's refused answer for an error `sealSaved` threw: still a refusal, with the warnings it had already given (POS-1292). PURE. */
+export function refusedAnswer(e) {
+  const out = e instanceof SealRefusal
+    ? { status: "refused", refused: e.reason, detail: e.detail }
+    : { status: "refused", refused: "seal-tripped", detail: String(e?.message ?? e).slice(0, 600) };
+  return Array.isArray(e?.preflight) && e.preflight.length ? { ...out, preflight: e.preflight } : out;
 }
 
 /** One seal, in its own transaction. */
@@ -186,9 +201,7 @@ async function main() {
   try {
     out = await sealSaved(client, { through, townClone, write, why: asked.why, dryRun, preflight });
   } catch (e) {
-    out = e instanceof SealRefusal
-      ? { status: "refused", refused: e.reason, detail: e.detail }
-      : { status: "refused", refused: "seal-tripped", detail: String(e?.message ?? e).slice(0, 600) };
+    out = refusedAnswer(e);
   } finally {
     await client.end().catch(() => {});
   }

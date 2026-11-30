@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { escalate, isPreflightWarning } from "../deploy/settlement-escalate.mjs";
 import { preflightWords } from "../src/settlement-preflight.mjs";
+import { SealRefusal, refusedAnswer } from "../world2/tools/settlement-seal.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RECEIPT = join(ROOT, "deploy", "settlement-receipt.mjs");
@@ -201,4 +202,21 @@ test("POS-1292 · an empty preflight, records with no warning, or none at all: t
     assert.equal(no.reason, "not-a-preflight-warning");
     assert.deepEqual(no.calls, [], "the gate comes before any request");
   }
+});
+
+// POS-1292 review (FIX): the seal CLI's refused answer (settlement-seal.mjs § refusedAnswer, which the seal tests drive from a real
+// later refusal) keeps the earlier decisions' warnings, and this writer's receipt of that refusal files them; one with none files nothing.
+test("POS-1292 · a REFUSED seal's earlier warnings reach the receipt and file preflight-warning; a refusal with none files nothing", async () => {
+  const preflight = [record(UNFUNDED)];
+  const refusal = Object.assign(new SealRefusal("seal-failed", "S13 (window 503) could not be sealed: the store went away mid-seal"), { preflight });
+  const r = compose({ snapshot: false, printout: { status: "refused", refused: "not-reached", detail: "…" }, seal: refusedAnswer(refusal) });
+  assert.equal(r.seal.status, "refused");
+  assert.equal(r.seal.refused, "seal-failed", "still the refusal");
+  assert.deepEqual(r.seal.preflight, preflight, "with S12's warning, unchanged");
+  const filed = await escalateOver(r);
+  assert.equal(filed.filed, true);
+  assert.ok(filed.calls.find((c) => c.method === "POST").body.body.includes(preflight[0].words));
+  const quiet = compose({ snapshot: false, printout: { status: "refused", refused: "not-reached", detail: "…" }, seal: refusedAnswer(new SealRefusal("seal-failed", "S12 (window 502) could not be sealed")) });
+  assert.equal("preflight" in quiet.seal, false);
+  assert.equal((await escalateOver(quiet)).filed, false, "a refusal with no warning files no preflight-warning");
 });

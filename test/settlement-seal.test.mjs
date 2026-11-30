@@ -37,7 +37,7 @@ import { settlementTakesAway, stancesAtSeal } from "../src/world-settlement.mjs"
 import { preflightDecision } from "../src/settlement-preflight.mjs";
 import { sealPrepare, saveDecision, NEXT_SETTLEMENT_SQL } from "../world2/tools/world-snapshot-seal.mjs";
 import { takeawaysBeforeSeal, PREVIOUS_LIST_SQL } from "../world2/tools/settlement-decides.mjs";
-import { sealSaved, SealRefusal } from "../world2/tools/settlement-seal.mjs";
+import { sealSaved, SealRefusal, refusedAnswer } from "../world2/tools/settlement-seal.mjs";
 import { pendingRemovalOf } from "../src/mark-stake-lock.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -479,4 +479,41 @@ test("POS-1292 · A DRY PREFLIGHT CHANGES NOTHING: it names the disagreement, an
   assert.equal(out.preflight[0].words, "dry: S12 (window 502) takes away cy/bench, which the World's own verdict, rebuilt from its frozen header and pinned law, keeps; a real crossing reads the stamps on it when it pays, and blocks before the seal if any stand (POS-1292/a)");
   assert.equal(ledger(), before);
   assert.equal(await sealOf(502), undefined);
+});
+
+// POS-1292 review (FIX, 2026-11-30): a decision that warned has paid and sealed, so no later crossing asks it again. A later seal in
+// the same pass that refuses must still carry that warning into the CLI's refused answer (§ refusedAnswer), which the receipt and the
+// preflight-warning escalation read; it stays a refusal.
+/** The checked crossing whose `n`th header write fails (the store going away mid-seal), after everything before it. */
+const crossingFailingSeal = (n) => asClearing((c) => {
+  let writes = 0;
+  const client = { query: (t, a) => (/INSERT INTO world_snapshots/.test(t) && ++writes === n ? Promise.reject(new Error("the store went away mid-seal")) : c.query(t, a)) };
+  return sealSaved(client, { through: 999, townClone: TOWN, write: writer(), preflight: checked() });
+});
+
+test("POS-1292 · AN EARLIER WARNING SURVIVES A LATER SEAL'S REFUSAL into the refused answer: still refused, the warned decision sealed, its words kept", { skip }, async () => {
+  await setUpChecked();
+  await closeWindow(502, { townReturns: [{ mark: STOOL, leaving: [STOOL] }, ...RETURNS], at: "2026-10-03T06:00:00Z", countStances: true });
+  await closeWindow(503, { at: "2026-10-03T18:00:00Z" });
+  let thrown;
+  await assert.rejects(crossingFailingSeal(2), (e) => { thrown = e; return e instanceof SealRefusal; });
+  assert.ok(await sealOf(502), "S12 warned, paid and sealed before the refusal: no later crossing asks it again");
+  assert.equal(await sealOf(503), undefined, "S13 refused");
+  const out = refusedAnswer(thrown);
+  assert.equal(out.status, "refused", "still a refusal, never a seal");
+  assert.equal(out.refused, "seal-failed");
+  assert.match(out.detail, /^S13 \(window 503\) could not be sealed: the store went away mid-seal/);
+  assert.deepEqual(out.preflight.map((w) => [w.settlement, w.status, w.keeps]), [[12, "disagrees", [STOOL]]]);
+  assert.equal(out.preflight[0].words, "warning: S12 (window 502) takes away ann/stool, which the World's own verdict, rebuilt from its frozen header and pinned law, keeps; no stamps stand on it, so nothing pays back, and the settlement goes on (POS-1292/a: we fix it)");
+});
+
+test("POS-1292 · A REFUSAL WITH NO EARLIER WARNING carries none: the refused answer is as it always was", { skip }, async () => {
+  await setUpChecked();
+  await closeWindow(502, { townReturns: RETURNS, at: "2026-10-03T06:00:00Z", countStances: true });
+  let thrown;
+  await assert.rejects(crossingFailingSeal(1), (e) => { thrown = e; return e instanceof SealRefusal; });
+  assert.deepEqual(refusedAnswer(thrown), { status: "refused", refused: "seal-failed", detail: thrown.detail }, "no preflight key at all");
+  // and an error that is not a SealRefusal keeps its own refused shape, a warning carried or not
+  const tripped = Object.assign(new Error("a socket closed"), { preflight: [] });
+  assert.deepEqual(refusedAnswer(tripped), { status: "refused", refused: "seal-tripped", detail: "a socket closed" });
 });
