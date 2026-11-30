@@ -179,8 +179,10 @@ export function isSealBlocked(receipt) {
   return receipt?.status === "refused" && receipt?.seal?.status === "blocked" && receipt?.seal?.blocked != null;
 }
 /** The settlement preflight's warnings (POS-1292/a point 2: "Everything else warns, and we fix it"): the receipt carries one or more. */
+export const preflightWarningsOf = (receipt) =>
+  (Array.isArray(receipt?.seal?.preflight) ? receipt.seal.preflight : []).filter((w) => typeof w?.words === "string" && w.words.length > 0);
 export function isPreflightWarning(receipt) {
-  return Array.isArray(receipt?.seal?.preflight) && receipt.seal.preflight.length > 0;
+  return preflightWarningsOf(receipt).length > 0;
 }
 
 /**
@@ -328,7 +330,7 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
     printout: `**${klass}** — the settlement${S} is sealed and its printout refused at \`${receipt?.at ?? at}\`.`,
     "seal-blocked": `**${klass}** — S${receipt?.seal?.blocked?.settlement ?? "?"} is BLOCKED at \`${receipt?.at ?? at}\`: its town return is held, so it and every later settlement wait unsealed.`,
     // no clock and no publication claim: the warnings are the settlement's own, whatever the crossing went on to do
-    "preflight-warning": `**${klass}** — the settlement preflight warned on ${[...new Set((receipt?.seal?.preflight ?? []).map((w) => `S${w.settlement}`))].join(", ") || "a saved decision"} (POS-1292).`,
+    "preflight-warning": `**${klass}** — the settlement preflight warned on ${[...new Set(preflightWarningsOf(receipt).map((w) => `S${w.settlement}`))].join(", ") || "a saved decision"} (POS-1292).`,
   };
   const lines = [
     FIRST[klass] ?? `**${klass}** — the settlement refused at \`${receipt?.at ?? at}\` and cannot clear itself.`,
@@ -414,9 +416,9 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
   // nothing, so no refusal is quoted, and no clock is printed.
   if (klass === "preflight-warning") {
     lines.push("### The warnings", "");
-    for (const w of receipt?.seal?.preflight ?? []) {
+    for (const w of preflightWarningsOf(receipt)) {
       const marks = [...(w.keeps ?? []), ...(w.missing ?? [])];
-      lines.push(`- S${w.settlement} (window ${w.window}), ${w.status}${marks.length ? `, marks: ${marks.map((m) => `\`${m}\``).join(", ")}` : ""}: ${w.words ?? w.why ?? "(no words carried)"}`);
+      lines.push(`- S${w.settlement} (window ${w.window}), ${w.status}${marks.length ? `, marks: ${marks.map((m) => `\`${m}\``).join(", ")}` : ""}: ${w.words}`);
     }
     lines.push("", `The receipt: \`${receiptPath ?? "(not named)"}\``, "");
   } else lines.push(

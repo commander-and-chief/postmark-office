@@ -499,6 +499,7 @@ test("POS-1292 · a preflight warning is titled a warning and files short: each 
 test("POS-1292 · preflight-warning FILES NOTHING over a receipt with an empty or absent preflight; the gate passes its own, a blocked crossing's earlier warnings included", async () => {
   for (const [receipt, what] of [
     [PREFLIGHTED([]), "an empty preflight"],
+    [PREFLIGHTED([{ settlement: 12, window: 502, status: "agrees", keeps: [], missing: [] }]), "a record with no warning"],
     [PREFLIGHTED(undefined), "a seal with no preflight"],
     [PRINTED(), "a publication with no seal"],
     [SEAL_BLOCKED, "a blocked settlement with no warning"],

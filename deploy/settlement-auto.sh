@@ -209,9 +209,10 @@ escalate() { # --class <class> [args…]
 }
 
 # THE PREFLIGHT'S WARNINGS (POS-1292/a point 2: "Everything else warns, and we fix it"): filed after each receipt written once the
-# seal step has answered, whatever the crossing did next, and only when the seal named one.
+# seal step has answered, whatever the crossing did next, and only when the receipt carries one (its `seal.preflight`, the evidence
+# the escalator's own gate reads again).
 preflight_escalate() {
-  if [ "$(node -e 'const r=require(process.argv[1]);process.stdout.write(String((r.preflight||[]).length>0))' "${SEAL_JSON:-/nonexistent}" 2>/dev/null)" = "true" ]; then
+  if [ "$(node -e 'const r=require(process.argv[1]);process.stdout.write(String(((r.seal&&r.seal.preflight)||[]).some((w)=>w&&w.words)))' "$OUT" 2>/dev/null)" = "true" ]; then
     escalate --class preflight-warning --receipt "$OUT"
   fi
 }
