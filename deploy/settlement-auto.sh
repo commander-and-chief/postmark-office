@@ -208,6 +208,14 @@ escalate() { # --class <class> [args…]
   node "$OFFICE/deploy/settlement-escalate.mjs" "$@" >&2 || true
 }
 
+# THE PREFLIGHT'S WARNINGS (POS-1292/a point 2: "Everything else warns, and we fix it"): filed after each receipt written once the
+# seal step has answered, whatever the crossing did next, and only when the seal named one.
+preflight_escalate() {
+  if [ "$(node -e 'const r=require(process.argv[1]);process.stdout.write(String((r.preflight||[]).length>0))' "${SEAL_JSON:-/nonexistent}" 2>/dev/null)" = "true" ]; then
+    escalate --class preflight-warning --receipt "$OUT"
+  fi
+}
+
 # THE REFUSAL THAT KEEPS COMING BACK: three unsettled crossings in a row reach a
 # person, whatever each one said (postmark-world 7f866059, 08-28 to 08-30).
 recurring_check() {
@@ -385,6 +393,7 @@ if ! (cd "$OFFICE" && node "$OFFICE/world2/tools/settlement-seal.mjs" \
     echo "[settlement-auto] SETTLEMENT BLOCKED — its town return is held; nothing is sealed past it and nothing is printed (TOP PRIORITY: SHIPPING § 9)" >&2
     cat "$SEAL_JSON" >&2
     escalate --class seal-blocked --receipt "$OUT"
+    preflight_escalate
   else
     report refused "the saved decisions could not be sealed: $(refusal_of "$SEAL_JSON" "$WORK/seal.err")"
     echo "[settlement-auto] SEAL REFUSED — nothing is printed" >&2
@@ -412,7 +421,7 @@ if [ "${SETTLEMENT_STATE_LOG:-1}" = "1" ]; then
     *)
       report refused "STATE_LOG_SOURCE=\"$STATE_LOG_MODE\" is not \`store\` or \`sqlite\` — refusing rather than guessing whether to write the archive; SETTLEMENT_STATE_LOG=0 turns the step off"
       echo "[settlement-auto] STATE_LOG_SOURCE=\"$STATE_LOG_MODE\" is not \`store\` or \`sqlite\` — printing nothing" >&2
-      exit 1 ;;
+      preflight_escalate; exit 1 ;;
   esac
   STATE_LOG_JSON="$WORK/state-log.json"
   if [ "$STATE_LOG_MODE" = "store" ]; then
@@ -432,7 +441,7 @@ if [ "${SETTLEMENT_STATE_LOG:-1}" = "1" ]; then
       report refused "the photograph could not be written: $(refusal_of "$STATE_LOG_JSON" "$WORK/state-log.err")"
       echo "[settlement-auto] PHOTOGRAPH REFUSED — printing nothing" >&2
       cat "$STATE_LOG_JSON" >&2 2>/dev/null || true; cat "$WORK/state-log.err" >&2
-      recurring_check; exit 1
+      preflight_escalate; recurring_check; exit 1
     fi
   else
     # `--check` exits 1 on "not clean", which is a VERDICT; the receipt carries it.
@@ -481,7 +490,7 @@ if ! (cd "$OFFICE" && node "$OFFICE/world2/tools/settlement-printout.mjs" print 
   echo "[settlement-auto] PRINTOUT REFUSED — window $DOCKET_WINDOW stays sealed and unprinted; the next crossing's delta carries it" >&2
   cat "$PRINTOUT_JSON" >&2 2>/dev/null || true; cat "$WORK/printout.err" >&2
   escalate --class printout --receipt "$OUT"
-  recurring_check; exit 1
+  preflight_escalate; recurring_check; exit 1
 fi
 PRINT_STATUS="$(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.status))' "$PRINTOUT_JSON")"
 SETTLEMENT_N="$(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.settlement??""))' "$PRINTOUT_JSON")"
@@ -662,8 +671,9 @@ case "$PRINT_KIND" in
   *)
     report refused "the printout answered a status this crossing does not know: $PRINT_STATUS"
     echo "[settlement-auto] UNKNOWN PRINTOUT STATUS \"$PRINT_STATUS\"" >&2
-    recurring_check; exit 1 ;;
+    preflight_escalate; recurring_check; exit 1 ;;
 esac
+preflight_escalate
 if [ "$HARM_RED" = "1" ]; then escalate --class harm-warning --receipt "$OUT"; fi
 if [ "$TAG_OK" != "1" ]; then escalate --class tag --receipt "$OUT"; fi
 if [ -n "$SUITE_JSON" ] && [ "$(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.red===true))' "$SUITE_JSON" 2>/dev/null)" = "true" ]; then
