@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { NEWEST_SETTLEMENT_FORMAT, newestSettlementFromRefLines } from "./settlements.mjs";
 import { answerFrom, askRefresher, refresherBehind, replay } from "./world-refresher.mjs";
 import { ENGINE_CHECKOUTS, ownedRoot, pinEntry, pruneSoon, touchUsed } from "./cache-lifecycle.mjs"; // POS-989: the cache prunes itself
-import { importWorldTool, importWorldToolAt, importWorldToolAtHead, worldToolAtHeadSaid } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
+import { gitEnvNoReplace, importWorldTool, importWorldToolAt, importWorldToolAtHead, worldToolAtHeadSaid } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
 
 const HOUSEHOLD_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const viewCache = new Map();
@@ -514,7 +514,7 @@ const PEELED = new Map();
 function peeledCommit(repo, ref) {
   const key = /^[0-9a-f]{40}$/.test(String(ref)) ? `${repo}\0${ref}` : null;
   if (key && PEELED.has(key)) return PEELED.get(key);
-  const sha = git(repo, ["rev-parse", `${ref}^{commit}`]).trim();
+  const sha = git(repo, ["rev-parse", `${ref}^{commit}`], { env: gitEnvNoReplace() }).trim();   // POS-1078 (Rivet's P2a): replacements off
   if (key) { if (PEELED.size >= 512) PEELED.delete(PEELED.keys().next().value); PEELED.set(key, sha); }
   return sha;
 }
@@ -541,7 +541,8 @@ export function materializeAtRef(repo, ref, subdir, cacheRoot = ENGINE_CACHE) {
   // (engineDirAt's existing fallback then takes its working tree, as for any failed materialisation).
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (!existsSync(stamp)) {
-      const listing = git(repo, ["ls-tree", "-r", "--name-only", "-z", sha, "--", subdir]);
+      // POS-1078 (Rivet's P2a): a materialised tree is the commit's REAL bytes, never a replace ref's
+      const listing = git(repo, ["ls-tree", "-r", "--name-only", "-z", sha, "--", subdir], { env: gitEnvNoReplace() });
       const files = listing.split("\0").filter(Boolean);
       if (!files.length) throw new Error(`no files under ${subdir} at ${ref}`);
       for (const [rel, bytes] of blobsAt(repo, sha, files)) {
@@ -567,9 +568,10 @@ export function materializeAtRef(repo, ref, subdir, cacheRoot = ENGINE_CACHE) {
 // pen connections their transactions held went idle until Postgres ended them. `git cat-file --batch` streams every blob of the list through one child: the
 // same bytes, two forks in all (this and the listing). A path git cannot name on one line of that input (a newline in it) takes the per-file route.
 function blobsAt(repo, sha, files) {
-  if (files.some((rel) => /[\r\n]/.test(rel))) return files.map((rel) => [rel, git(repo, ["show", `${sha}:${rel}`], { encoding: "buffer" })]);
+  if (files.some((rel) => /[\r\n]/.test(rel))) return files.map((rel) => [rel, git(repo, ["show", `${sha}:${rel}`], { encoding: "buffer", env: gitEnvNoReplace() })]);
   const out = execFileSync("git", ["-C", repo, "cat-file", "--batch"], {
     input: files.map((rel) => `${sha}:${rel}`).join("\n") + "\n", stdio: ["pipe", "pipe", "pipe"], maxBuffer: GIT_MAX_BUFFER,
+    env: gitEnvNoReplace(),   // POS-1078 (Rivet's P2a): replacements off
   });
   const got = [];
   let pos = 0;

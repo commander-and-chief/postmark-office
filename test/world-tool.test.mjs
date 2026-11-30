@@ -302,6 +302,48 @@ test("KEPT, BUT THE FOLDER IS HASHED EVERY CALL: an edit after the commit's answ
   assert.throws(() => worldToolAt(h.repo, h.A, "marks-fold.mjs", { root: h.pins }), (e) => e instanceof WorldPinMismatch && e.file === "tools/geometry.mjs");
 });
 
+// ── RIVET'S P2a ON #1281: REPLACEMENT OBJECTS ───────────────────────────────────────────────────────────────────────────────
+// LAW (POS-1078 /c): "a later commit runs the pinned copy when its closure is byte-equal, and stops by name when not". A replace ref
+// (`git replace D P`) or a folder cached under D's key holding P's bytes must never make a later, DIFFERING D read as pin-equal P.
+
+test("P2a: a folder of the pins' bytes claimed as a later, differing commit (a cached folder under D's key) stops: it is held to D's real blobs first", () => {
+  const h = history();
+  forgetWorldGitAnswers();
+  h.at(h.P);   // the working tree holds P's bytes, pin-equal
+  assert.throws(() => worldToolAt(h.repo, h.D, "marks-fold.mjs", { root: h.pins }), (e) => e instanceof WorldPinMismatch && e.file === "tools/geometry.mjs" && e.worldCommit === h.D,
+    "a later commit's folder must be that commit's bytes before it is compared with the pins");
+});
+
+test("P2a: a replace ref that swaps a later, differing D for pin-equal P: lawEngineAt stops for D, and --covers says D is not covered", async () => {
+  const h = history();
+  forgetWorldGitAnswers();
+  execFileSync("git", ["-C", h.repo, "replace", h.D, h.P], { env: ENV, stdio: "ignore" });
+  const before = process.env.WORLD_PINS_DIR;
+  process.env.WORLD_PINS_DIR = h.pins;
+  try {
+    const { lawEngineAt } = await import("../src/world-settlement.mjs");
+    await assert.rejects(lawEngineAt(h.repo, h.D), (e) => isWorldPinStop(e) && e.file === "tools/geometry.mjs", "the settlement's engine at D is D's real code, which differs");
+    // the control: P itself, in the same repository, still runs (its own code)
+    assert.equal(typeof (await lawEngineAt(h.repo, h.P)).engine.who, "string");
+  } finally { if (before === undefined) delete process.env.WORLD_PINS_DIR; else process.env.WORLD_PINS_DIR = before; }
+  // --covers, against an office whose pins are P's
+  const office = join(h.base, "office-p2a");
+  mkdirSync(join(office, "src", "world-pins"), { recursive: true });
+  const o = (...a) => execFileSync("git", ["-C", office, ...a], { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  o("init", "-q", "-b", "main");
+  writeFileSync(join(office, "src", "world-pins", "PINS.json"), readFileSync(join(h.pins, "PINS.json"), "utf8"));
+  o("add", "-A"); o("commit", "-q", "-m", "pins at P");
+  const { main } = await import("../tools/world-pins.mjs");
+  const said = [];
+  const [log, err] = [console.log, console.error];
+  console.log = (...a) => said.push(a.join(" ")); console.error = (...a) => said.push(a.join(" "));
+  let code;
+  try { code = await main(["--covers", h.D, "--office", "HEAD", "--world", h.repo], { officeRoot: office }); }
+  finally { [console.log, console.error] = [log, err]; }
+  assert.equal(code, 1, `D is not covered, whatever the replace ref says: ${said.join("\n")}`);
+  assert.match(said.join("\n"), /^NOT covered: .*first tools\/geometry\.mjs/m);
+});
+
 test("AT RULE: a repo that cannot place the pins' commit (exit 128) goes through the pins, never 'inside'", () => {
   const h = history();
   // a second repo holding only C's tree, with no history: git cannot say whether its commit is inside P's history

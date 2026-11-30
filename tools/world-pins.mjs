@@ -52,7 +52,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSyn
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitBlobSha } from "../src/town-tool.mjs";
-import { WORLD_MODULES, WORLD_PIN_ROOT } from "../src/world-tool.mjs";
+import { WORLD_MODULES, WORLD_PIN_ROOT, gitEnvNoReplace } from "../src/world-tool.mjs";
 import { closureOf, collect } from "./town-pins.mjs";
 
 export { WORLD_MODULES };
@@ -179,7 +179,8 @@ async function covers(arg, git, { officeRoot: OFFICE_ROOT_HERE = OFFICE_ROOT } =
 /** The CLI. `officeRoot` (the office repository its --office refs are read from) is the test's seam; the CLI's own is this office. */
 export async function main(argv, { officeRoot = OFFICE_ROOT } = {}) {
   const arg = (n) => { const i = argv.indexOf(n); return i === -1 ? null : argv[i + 1]; };
-  const git = (world, args) => execFileSync("git", ["-C", world, ...args], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] });
+  // replacements off for every call (Rivet's P2a on #1281): a replace ref never stands a pin-equal commit in for another
+  const git = (world, args) => execFileSync("git", ["-C", world, ...args], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"], env: gitEnvNoReplace() });
   const root = WORLD_PIN_ROOT;
   if (argv.includes("--covers")) return covers(arg, git, { officeRoot });
   if (argv.includes("--list")) {

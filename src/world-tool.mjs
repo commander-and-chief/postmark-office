@@ -162,8 +162,11 @@ export function worldTool(world, name, { root = pinRoot() } = {}) {
 }
 
 // ── the at rule ─────────────────────────────────────────────────────────────
-// refs/replace never answers for the World's history here (the town's rule, Truey's review of #1065).
-const GIT_ENV = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: "1" });
+// refs/replace never answers for the World's history here (the town's rule, Truey's review of #1065; Rivet's P2a on #1281:
+// every git call that names the pins' World, here, in tools/world-pins.mjs and in world-branches' materialise and peel paths,
+// runs with replacements off, so a replace ref can never stand a pin-equal commit in for a later, differing one).
+export const gitEnvNoReplace = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: "1" });
+const GIT_ENV = gitEnvNoReplace;
 
 // ── A COMMIT'S ANSWERS ARE KEPT (Jetto's review of POS-1078, 2026-11-30) ─────
 // The at rule sits under hot reads (the stances read, the doorstep's stances
@@ -264,6 +267,10 @@ export function worldToolAt(dir, commit, name, { gitRepo = dir, root = pinRoot()
     heldToCommit(dir, gitRepo, sha, rel);
     return join(dir, rel);
   }
+  // THE LATER BRANCH HOLDS THE FOLDER TO ITS OWN COMMIT FIRST (Rivet's P2a on #1281): a folder materialised under the named
+  // commit's key (a cached one included, built by any process) must BE that commit's bytes before it is compared with the pins,
+  // or a pin-equal folder could stand in for a later, differing commit. Then the pins.
+  if (sha) heldToCommit(dir, gitRepo, sha, rel);
   return worldTool(dir, name, { root });
 }
 
