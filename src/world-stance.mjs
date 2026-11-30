@@ -91,7 +91,7 @@ import { appendActFlipped, appendJournal, laneFlipped } from "./world-journal.mj
 // READ'S OWN CREDENTIAL.
 import { stanceQuery } from "./world2-acts.mjs";
 import { importBlessedWorldTool, mainRef, materializeAtRef, publishedState, resolvedWorldHousehold } from "./world-branches.mjs";
-import { isWorldPinStop } from "./world-tool.mjs"; // POS-1078: consent under the World pins' at rule
+import { isWorldPinStop, worldPinUnavailable } from "./world-tool.mjs"; // POS-1078: consent under the World pins' at rule
 import {
   AS_TOWN, RESIDENT_WORDS, TOWN, TOWN_SPEAKER, awaitingOf, citeLaw, elderByFirstCover, elderByFirstLaid, houseOf, judgeTownHand, judgeTownWord,
   lawMarksAt, lawShaFor, onCurrentVersion, readVersions,
@@ -1405,7 +1405,8 @@ export async function stancesForHandles(handles, { cursor = null, limit = PAGE_S
     return answer;
   } catch (e) {
     return {
-      unavailable: `the consent inbox could not be read (${plainReason(e, "record", "the consent inbox")})`,
+      // POS-1078: a World pin stop is the office's own words under 503 world-pin-mismatch, never "the record did not answer"
+      unavailable: worldPinUnavailable(e) ?? `the consent inbox could not be read (${plainReason(e, "record", "the consent inbox")})`,
       awaiting: [], standing: [],
     };
   }
@@ -1434,7 +1435,7 @@ export async function stanceCountsForHandles(handles, { repo = null, dbPath = nu
     try {
       inbox = await inboxOf(repo ?? WORLD_CLONE, { handles: new Set([first]) }, { dbPath });
     } catch (e) {
-      out.set(first, { unavailable: `the consent inbox could not be read (${plainReason(e, "record", "the consent inbox")})` });
+      out.set(first, { unavailable: worldPinUnavailable(e) ?? `the consent inbox could not be read (${plainReason(e, "record", "the consent inbox")})` });
       continue;
     }
     if (inbox.unavailable || !Array.isArray(inbox.candidates)) {

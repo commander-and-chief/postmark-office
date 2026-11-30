@@ -22,7 +22,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { gitBlobSha, readPins } from "../src/town-tool.mjs";
-import { WORLD_MODULES, WORLD_PIN_ROOT, WorldPinMismatch, WorldToolUnpinned, importWorldTool, isWorldPinStop, worldTool, worldToolAt, worldToolAtHead } from "../src/world-tool.mjs";
+import { WORLD_MODULES, WORLD_PIN_ROOT, WORLD_PIN_STOP_HINT, WorldPinMismatch, WorldToolUnpinned, importWorldTool, isWorldPinStop, worldTool, worldToolAt, worldToolAtHead } from "../src/world-tool.mjs";
 import { checkWorldPins, collectWorld, coverage, worldManifest } from "../tools/world-pins.mjs";
 import { materializeAtRef } from "../src/world-branches.mjs";
 
@@ -62,7 +62,9 @@ test("marks-fold itself differs by one byte: the step stops, naming the file and
   try {
     f.write(f.world, "tools/marks-fold.mjs", WORLD["tools/marks-fold.mjs"] + " ");
     assert.throws(() => worldTool(f.world, "marks-fold.mjs", { root: f.pins }), (e) =>
-      e instanceof WorldPinMismatch && e.code === "WORLD_PIN_MISMATCH" && e.file === "tools/marks-fold.mjs" &&
+      e instanceof WorldPinMismatch && e.pinCode === "WORLD_PIN_MISMATCH" && e.file === "tools/marks-fold.mjs" &&
+      // the answer's shape rides the error (POS-1078 /c): any door that answers a caught error's code, defect and hint answers these
+      e.code === 503 && e.defect === "world-pin-mismatch" && e.hint === WORLD_PIN_STOP_HINT && !e.hint.includes("tools/") &&
       e.pinned === gitBlobSha(Buffer.from(WORLD["tools/marks-fold.mjs"])) && /this step stops/.test(e.message) &&
       /tools\/world-pins\.mjs/.test(e.message) && isWorldPinStop(e), LAW);
   } finally { f.done(); }

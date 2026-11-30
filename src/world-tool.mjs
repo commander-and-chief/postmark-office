@@ -80,6 +80,23 @@ const pinRoot = () => process.env.WORLD_PINS_DIR || WORLD_PIN_ROOT;
 
 const STOPS = "this step stops. A World change to pinned code waits for the office to pin it (tools/world-pins.mjs).";
 
+// WHAT A RESIDENT READS WHEN THE WORLD PIN STOPS A DOOR: the office's own words, the town's
+// (town-tool.mjs § PIN_STOP_HINT, POS-568's rule) for the World, under the fixed defect
+// `503 world-pin-mismatch`. What differs, the file, both blobs, the World commit and the
+// folder, goes to the office's log (§ logWorldPinStop), never into an answer.
+export const WORLD_PIN_DEFECT = "world-pin-mismatch";
+export const WORLD_PIN_STOP_HINT = "the office runs only World code it has reviewed, and the World's copy of the code this act needs is not the copy the office reviewed, so nothing was written. What differs is in the office's log; the office's next release carries the review.";
+
+// THE STOP CARRIES THE OFFICE'S BOUNCE SHAPE (POS-1078, Jetto 2026-11-30: "every door that can
+// surface it answers a fixed office sentence under a fixed defect, 503 world-pin-mismatch …
+// never the raw message"). Many doors turn a caught error with a `code` and a `defect` into
+// their answer (`{ code: e.code, defect: e.defect, hint: e.hint }`), and some fall back to
+// `e.message`: so the stop's own `code`, `defect` and `hint` ARE the answer's, and the named
+// sentence lives in `message` alone, for the log. `pinCode` says which stop it is.
+function asBounce(e, pinCode) {
+  Object.assign(e, { pinCode, code: 503, defect: WORLD_PIN_DEFECT, hint: WORLD_PIN_STOP_HINT });
+}
+
 export class WorldPinMismatch extends Error {
   constructor({ file, pinned = null, found = null, worldCommit = null, world = null, reason = null }) {
     super(reason
@@ -88,7 +105,7 @@ export class WorldPinMismatch extends Error {
         `(pinned ${String(pinned).slice(0, 12)} from world ${String(worldCommit).slice(0, 12)}; ` +
         `${found ? `the World holds ${found.slice(0, 12)}` : "the World has no such file"}): ${STOPS}`);
     this.name = "WorldPinMismatch";
-    this.code = "WORLD_PIN_MISMATCH";
+    asBounce(this, "WORLD_PIN_MISMATCH");
     Object.assign(this, { file, pinned, found, worldCommit, world });
   }
 }
@@ -97,13 +114,26 @@ export class WorldToolUnpinned extends Error {
   constructor(file, root) {
     super(`the World's ${file} is not in the office's World pins: the office runs no World code next to the store that it has not pinned (POS-1078)`);
     this.name = "WorldToolUnpinned";
-    this.code = "WORLD_TOOL_UNPINNED";
+    asBounce(this, "WORLD_TOOL_UNPINNED");
     Object.assign(this, { file, root });
   }
 }
 
 /** Did the World pin stop this (a mismatch, or a module the office never pinned)? */
-export const isWorldPinStop = (e) => e?.code === "WORLD_PIN_MISMATCH" || e?.code === "WORLD_TOOL_UNPINNED";
+export const isWorldPinStop = (e) => e?.pinCode === "WORLD_PIN_MISMATCH" || e?.pinCode === "WORLD_TOOL_UNPINNED";
+
+/** The answer a door gives for a World pin stop, after logging what differs: `{ code: 503, defect, hint }`. */
+export function worldPinStopAnswer(e) {
+  logWorldPinStop(e);
+  return { code: 503, defect: WORLD_PIN_DEFECT, hint: WORLD_PIN_STOP_HINT };
+}
+
+/**
+ * A READ's segment that the World pin stopped: `unavailable` is this object, the town's read shape (queries.mjs: `unavailable:
+ * { defect: "town-pin-mismatch", hint }`) with the 503, so the segment never reads as "the record did not answer" and the
+ * other segments still answer. `null` when `e` is no World pin stop (the caller keeps its own words).
+ */
+export const worldPinUnavailable = (e) => (isWorldPinStop(e) ? worldPinStopAnswer(e) : null);
 
 const relOf = (name) => (name.includes("/") ? name : `tools/${name}`);
 

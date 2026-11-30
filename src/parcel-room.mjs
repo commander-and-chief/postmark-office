@@ -524,12 +524,16 @@ export async function parcelLawBlessed(worldClone) {
   if (b?.source !== "settlement" || !b.tag) return { live: false, at: `${b?.ref ?? "main"} (no settlement tag)` };
   try {
     const dir = materializeAtRef(worldClone, b.ref, "tools");
-    // POS-1078 /a /c: the blessing's marks-fold under the World pins' at rule (src/world-tool.mjs); a copy that differs
-    // fails closed below (no room sold), and the loader has logged the stop by name (§ logWorldPinStop).
+    // POS-1078 /a /c: the blessing's marks-fold under the World pins' at rule (src/world-tool.mjs); a copy that differs is
+    // no "engine that could not be read": it answers `stopped`, and the door answers 503 world-pin-mismatch (no room sold).
     const { importWorldToolAt } = await import("./world-tool.mjs");
     const fold = await importWorldToolAt(dir, b.sha, "marks-fold.mjs", { gitRepo: worldClone });
     return { live: typeof fold.parcelRoomOf === "function", at: b.tag };
-  } catch { return { live: false, at: `${b.tag} (its engine could not be read)` }; }
+  } catch (e) {
+    const { isWorldPinStop } = await import("./world-tool.mjs");
+    if (isWorldPinStop(e)) return { live: false, at: b.tag, stopped: e };
+    return { live: false, at: `${b.tag} (its engine could not be read)` };
+  }
 }
 
 // ── THE PURCHASES IN FLIGHT (Truey's review of d97cfa2, F1) ─────────────────
@@ -565,6 +569,11 @@ export async function buyParcelRoomViaOffice(clone, { from, preview, nonce } = {
     if (bad) return bounce(422, bad.defect, bad.hint);
   }
   const law = await parcelLawBlessed(worldClone ?? (await import("./world.mjs")).WORLD_CLONE);
+  if (law.stopped) {   // POS-1078: the World pin stopped the gate: the office's own words, what differs in the log
+    const { worldPinStopAnswer } = await import("./world-tool.mjs");
+    const a = worldPinStopAnswer(law.stopped);
+    return bounce(a.code, a.defect, a.hint);
+  }
   if (!law.live)
     return bounce(409, "not-yet-open", `room is sold once the world's parcel law is blessed: the engine at ${law.at} does not size a household's parcel room yet, so room bought now would change nothing until it is blessed. Nothing was burned`);
   const { townDay } = await import("./votes.mjs");
