@@ -47,7 +47,10 @@ function world({ members, harbor = [], overrides = {} } = {}) {
       return {
         you: { here: `${fields.handle}'s own room` },
         who: { active: [{ kind: "resident", handle: `near-${fields.handle}`, m: 12, bearing: "north", band: "close", doing: "standing", last: "wrote, 1 h ago" }], more_active: 2, around_but_quiet: { count: 4 } },
-        happening_here: [{ what: `a fire at ${fields.handle}'s`, kind: "event", id: "ev-fire", place: { id: "the-town/quay", name: "the Quay" } }],
+        // the producer's own shape (world-read-v2.mjs § happeningBlock): an event's identity is `event`, never `id`; a place or destination rides WHOLE, body and all
+        happening_here: [{ what: `a fire at ${fields.handle}'s`, kind: "event", event: "ev-fire", place: { id: "the-town/quay", name: "the Quay", body: "MARK BODY WHOLE" }, phase: "on now", ends: "21:00Z" },
+          { what: "the Post Office leaves here for the Quay", kind: "departure", at: "20:00Z", to: { id: "the-town/quay", name: "the Quay", body: "MARK BODY WHOLE" } },
+          { what: "a creature", kind: "creature", id: "cr-1" }],
         heard: [{ from: "someone", said: "SECRET WORDS SAID ALOUD" }],
         note: "NOTE TO SELF SECRET",
       };
@@ -87,7 +90,11 @@ test("SHAPE: the town facts carry their source identities; the owner's rows carr
   assert.equal(d.here.residents[0].nearby.quiet, 4);
   assert.match(d.here.residents[0].nearby.what, /active near you/);
   assert.equal(d.here.residents[0].place.what, "r00's own room");
-  assert.deepEqual(d.here.residents[0].happening, [{ what: "a fire at r00's", from: "world.happening", kind: "event", id: "ev-fire", place: { id: "the-town/quay", name: "the Quay" } }]);
+  assert.deepEqual(d.here.residents[0].happening, [
+    { what: "a fire at r00's (on now)", from: "world.happening", kind: "event", id: "ev-fire", place: { id: "the-town/quay", name: "the Quay" } },
+    { what: "the Post Office leaves here for the Quay at 20:00Z", from: "world.happening", kind: "departure", place: { id: "the-town/quay", name: "the Quay" } },
+  ], "the event's real field becomes the projection's id; place and destination are { id, name } references, at most two rows");
+  assert.ok(!JSON.stringify(d).includes("MARK BODY WHOLE"), "a mark's body is not carried");
 });
 
 test("ONCE: one resident, or fourteen — the town's four, the needs and the unread are asked once; steps and the World view once per HELD resident", async () => {

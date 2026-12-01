@@ -91,6 +91,11 @@ function nearbyOf(world, line) {
   return { ...line, active, more_active: Number(who.more_active) || 0, quiet: Number(who.around_but_quiet?.count) || 0 };
 }
 
+/** A happening's own identity: the World view names an event's as `event` (world-read-v2.mjs § happeningBlock) and a creature's as `id`; the output's `id` is whichever the producer gave. */
+const happeningId = (h) => h.event ?? h.id ?? null;
+/** A place or destination as a REFERENCE: its id and name, never the mark's body (the view shows a mark whole; this carries a link, not the mark). */
+const markRef = (m) => (m?.id ? { id: m.id, name: m.name ?? null } : null);
+
 /** One held resident's `here` row, from their own World v2 view. */
 function hereRow(handle, world) {
   if (failed(world)) return { handle, state: "unavailable", place: null, nearby: null, happening: [], unavailable: why(world, "world") };
@@ -100,7 +105,7 @@ function hereRow(handle, world) {
     handle, state: "ready",
     place: at ?? null,
     nearby: nearbyOf(world, items.find((i) => i.from === "world.who")),
-    happening: (world.happening_here ?? []).slice(0, 2).map((h) => ({ what: `${h.what}${h.phase ? ` (${h.phase})` : h.at ? ` at ${h.at}` : ""}`, from: "world.happening", ...(h.kind ? { kind: h.kind } : {}), ...(h.id ? { id: h.id } : {}), ...(h.place?.id ? { place: h.place } : h.to?.id ? { place: h.to } : {}) })),
+    happening: (world.happening_here ?? []).slice(0, 2).map((h) => ({ what: `${h.what}${h.phase ? ` (${h.phase})` : h.at ? ` at ${h.at}` : ""}`, from: "world.happening", ...(h.kind ? { kind: h.kind } : {}), ...(happeningId(h) ? { id: happeningId(h) } : {}), ...(markRef(h.place) ?? markRef(h.to) ? { place: markRef(h.place) ?? markRef(h.to) } : {}) })),
   };
 }
 
