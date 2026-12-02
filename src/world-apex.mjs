@@ -1777,6 +1777,8 @@ export async function groundWithinReach(oriented, key = null) {
 
     // One read of the store's registry for the whole ground (POS-342).
     const householdOf = await householdLookup();
+    const { setDownAmendRows, setDownSettledWindow } = await import("./world2-guards.mjs");
+    let settledWindow;
     const out = [];
     for (const r of rows) {
       const mark = marks.find((m) => m.id === r.id);
@@ -1787,7 +1789,11 @@ export async function groundWithinReach(oriented, key = null) {
       // the first printout keeps the POS-138 words (whereThingStands); anything else stands where canon has it
       const stands = p?.source === "set-down" && !p.before_printout
         ? { where: p.at, source: "set-down", says: "set down here; the settlement prints it here" }
-        : await hold.whereThingStands(r.id, { attachments, journal, fold: mark.at, centreOf, householdOf, stances });
+        : await hold.whereThingStands(r.id, {
+          attachments, journal, fold: mark.at, centreOf, householdOf, stances,
+          acceptedAmendsOf: (id) => setDownAmendRows(id).catch(() => null),
+          settledWindowOf: () => settledWindow ??= setDownSettledWindow().catch(() => null),
+        });
       if (!stands?.where) continue; // a thing whose place cannot be derived is not "underfoot"
       // The reach is asked of the thing WHERE IT ACTUALLY STANDS, not where the
       // fold last put it: a top set down at the track is at the track, and
