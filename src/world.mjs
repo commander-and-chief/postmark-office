@@ -44,7 +44,8 @@ import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CL
 // The declared-parent law (postmark#3020) — the word, the predicate and the
 // sentence, minted once and shared with the crossing's write-down.
 import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsideParentBounce } from "./mark-declared-parent.mjs";
-import { guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
+import { amendmentBeforeRecord, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
+import { amendmentLossAnswer, journalLoss } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
 import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock } from "./world-stake.mjs"; // P3 draft, append-shaped
 import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's half of the confirmation step
 import { visitorRulesGate } from "./visitor-rules.mjs"; // POS-300: a berth reads the town's rules for visitors before its first say
@@ -4962,6 +4963,19 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
 
     const { amend, household, stamps: _st, preview: _pv, ...rest } = clean;
     const declaration = { ...rest, ...(staking ? { stamps: stakeN } : {}), ...(putForward ? { put_forward: true } : {}) };
+    // ── WHAT THIS AMENDMENT WOULD DELETE (POS-1284; Darko 2026-11-30: "Warn") ──
+    // An amendment replaces the whole mark, so an authored field the declaration leaves out is deleted when it
+    // publishes. The door still accepts the change; the preview and the written answer both NAME the fields,
+    // from ONE list computed here, before the fork, against the actual declaration that will be persisted. The
+    // before-record is the authored one (the settled `marks` row and the author's own live claim, with body),
+    // never `priorLive`/`priorCanon`, which are folded rows. Not read is `null`, never an empty list, and it
+    // refuses nothing: this read informs a sentence, it does not guard the write.
+    let lossWords = {};
+    if (amending) {
+      let read = null;
+      try { read = await amendmentBeforeRecord(id, { household: clean.household, actor: clean.by }); } catch { read = null; }
+      lossWords = amendmentLossAnswer(journalLoss({ read, hadSettled: Boolean(priorCanon), hadLive: Boolean(priorLive) }, declaration));
+    }
     // WHERE IT NESTS, asked ONCE, for the preview and the write alike (POS-413).
     // The write used to echo `parent_id`, which a sited or parcel mark never
     // carries, so wildcat's previewed parcel answered "the Gloaming" and the same
@@ -4983,7 +4997,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         at: clean.at ?? null, extent: clean.extent ?? null,
         dir: String(landing).replace(/^WORLD[/]marks[/]/, "").replace(/[/]mark[.]md$/, ""),
         branch: draftBranch(household), put_forward: putForward,
-        ...(amending ? { amended: true, moved: false, _verdict: verdict } : {}),
+        ...(amending ? { amended: true, moved: false, _verdict: verdict, ...lossWords } : {}),
         ...(carries ? { carries } : {}),
         _ground_min: groundMin,
         _ground_own: groundOwn,
@@ -5086,7 +5100,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         // than from a second question to a second door. Underscored and deleted
         // rather than published, because a hotfix is no place to add a word to
         // the door's grammar.
-        _verdict: verdict } : {}),
+        _verdict: verdict, ...lossWords } : {}),
       // INTERNAL the same way: the ground's minimum this act was ruled on, so
       // the publish note says what the act did (POS-406, § disclosePublishing).
       _ground_min: groundMin,
