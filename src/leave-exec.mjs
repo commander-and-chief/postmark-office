@@ -32,6 +32,7 @@ import { execFileSync } from "node:child_process";
 import { penCommit } from "./write.mjs";
 import { markRecord, recordKindOf } from "./mark-record.mjs";
 import { keptDoorFields } from "./door-class.mjs"; // POS-1238: an amend keeps the entry and door fields it does not send
+import { amendmentLossAnswer, lossOf, recordTextOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, on this lane's answers too
 import { ensureDraftCheckout } from "./world-branches.mjs";
 import { importWorldToolAtHead, isWorldPinStop, worldPinStopAnswer } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule
 import { isDroppedUnitMark } from "./world-stacks.mjs";
@@ -395,6 +396,13 @@ async function main() {
   // in a way that still parses.
   const record = markRecord(fileRec, p.body);
 
+  // POS-1284 — what this amendment deletes, named on the preview and the written answer alike: the prior
+  // mark.md's authored frontmatter and body against what `record` keeps. Unreadable prior text is `null`, not [].
+  const priorRecord = amending ? recordTextOf(oldRecord) : null;
+  const lossWords = amending
+    ? amendmentLossAnswer(priorRecord ? lossOf([priorRecord], { ...fileRec, body: p.body }) : null)
+    : {};
+
   // ── PREVIEW (founder-ruled 2026-09-14, postmark#2692): every guard above has
   // run and the record is composed; a preview answers where it would nest, by
   // the engine's own containment rule over the sketchbook's marks plus the
@@ -417,7 +425,7 @@ async function main() {
       : null;
     return answer({ preview: true, id, kind: p.kind, parent, ...(relations ?? {}), would: amending ? "amend" : "leave",
       dir: relative(MARKS_DIR, dir).replace(/\\/g, "/"), at: p.at ?? null, extent: p.extent ?? null, branch,
-      ...(amending ? { amended: true, moved: amendMoves } : {}),
+      ...(amending ? { amended: true, moved: amendMoves, ...lossWords } : {}),
       nothing_written: "a preview: no file, no commit, no push — leave the mark without preview: true to write it" });
   }
 
@@ -463,7 +471,7 @@ async function main() {
   // (issue #5 §1), and a resident reading the answer learns the same thing.
   answer({ id, dir: relative(MARKS_DIR, dir).replace(/\\/g, "/"), parent: parentId, ...(relations ?? {}), kind: p.kind,
            at: p.at ?? null, extent: p.extent ?? null, branch, commit, pushed, push_error,
-           ...(amending ? { amended: true, moved: amendMoves,
+           ...(amending ? { amended: true, moved: amendMoves, ...lossWords,
              superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next crossing" } : {}) });
 }
 
