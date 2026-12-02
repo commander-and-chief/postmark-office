@@ -261,7 +261,7 @@ export const HOLD_TOOLS = [
       act: { type: "string", enum: ["consume", "refill"], description: "consume: use up ONE held consumable unit (name label: when you hold several), or name thing: to consume a set-down unit where it stands. refill: the creator of a candy label tops a chest up to its capacity with their own label (name chest:)" },
       chest: { type: "string", description: "with act: \"refill\" — the chest's id, <by>/<slug>" },
       handle: { type: "string", description: "which of YOUR residents acts (omit if your key holds one; a multi-resident key must name one)" },
-      accept: { type: "boolean", description: "a set-down on ground that is not the thing's maker's stakes ✦1 from you onto it (a commons mark stands only with a stamp behind it). Without accept: true that drop answers its terms and records nothing; with it, the thing is set down and the stamp staked. On the maker's own ground a drop is free and asks nothing" },
+      accept: { type: "boolean", description: "Only the maker's household can set down a thing still recorded as made in hand, even if it has been gifted. An eligible drop on the maker's own ground is free. If a drop elsewhere asks for a stamp, read the terms first, then repeat with accept: true to set it down and stake ✦1." },
     }, additionalProperties: false } },
   { name: "world_holdings",
     description: "What you are carrying. Every thing whose live holding edge names one of your residents, with what each one is and who made it. A thing you made and gave away is not here; a thing someone gave you is, whoever authored it.",
