@@ -32,9 +32,9 @@
 import { officeRead, officeWrite } from "./world2-pen.mjs";
 import { householdKeyFor } from "./world2-claims.mjs";
 import { composeAnchor } from "./world-journal.mjs";
-import { refuse, EVENT_CLASS, ACT_RSVP } from "./events.mjs";
+import { refuse, EVENT_CLASS, ACT_RSVP, ACT_WITHDRAW_RSVP } from "./events.mjs";
 import { standpointHandle, announcementsOf } from "./events-store.mjs";
-import { CHARGED, KIND_NEWS, KIND_ANNOUNCEMENT } from "./earpiece.mjs";
+import { CHARGED, KIND_NEWS, KIND_ANNOUNCEMENT, standingFirstRsvps } from "./earpiece.mjs";
 
 const EVENT_COLUMNS = "id, title, host, household, place_mark, place_x, place_y, doors_open, starts, ends, cancelled";
 const iso = (v) => (v == null ? null : new Date(v).toISOString());
@@ -69,15 +69,13 @@ export async function announcedFor(client, now) {
     return { ...a, n };
   });
   const ids = [...seen.keys()];
+  // The rsvp acts AND their withdrawals, in order: a resident who took their RSVP back is off the list from that act on
+  // (earpiece.mjs § standingFirstRsvps), so a later RSVP starts their attending afresh.
   const { rows: rsvpActs } = await client.query(
-    "SELECT id, object, actor FROM acts WHERE class = $1 AND action = $2 AND object = ANY($3) ORDER BY id",
-    [EVENT_CLASS, ACT_RSVP, ids]);
-  const first = new Map();
-  for (const r of rsvpActs) {
-    const k = `${r.object} ${r.actor}`;
-    if (!first.has(k)) first.set(k, { event: r.object, handle: r.actor, act: Number(r.id) });
-  }
-  return { events: events.filter((e) => seen.has(e.id)), announcements, firstRsvps: [...first.values()] };
+    "SELECT id, object, actor, action FROM acts WHERE class = $1 AND action = ANY($2) AND object = ANY($3) ORDER BY id",
+    [EVENT_CLASS, [ACT_RSVP, ACT_WITHDRAW_RSVP], ids]);
+  return { events: events.filter((e) => seen.has(e.id)), announcements,
+    firstRsvps: standingFirstRsvps(rsvpActs, { rsvp: ACT_RSVP, withdraw: ACT_WITHDRAW_RSVP }) };
 }
 
 export async function rsvpsFor(client, eventIds) {
