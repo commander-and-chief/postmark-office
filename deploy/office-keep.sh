@@ -262,22 +262,42 @@ keep_view() {
 # A free event (posted before events were staked) makes its rooms' drafts only when it ends after EVENT_DRAFTS_FROM, one UTC
 # instant in the unit's env file (/etc/postmark-office.env), set once at deploy (POS-1035/e; Wright 04:58:48Z). Unset: none.
 # Run under the lock; leaves sparks_rc, and $SNAP/sparks.rc and $SNAP/sparks.progress (moved: a completion landed) for the rounds.
+# POS-1327: it completes each due event from the tick's own PREPARATION (KEEP_SPARKS_PLAN, made off the lock by keep_sparks_prepare
+# below), only while what it was read from still stands; an event with none, or a stale one, waits (exit 5) and a round prepares it
+# again off the lock. No evidence is read, and no settlement asked, under the lock.
+KEEP_SPARKS_PLAN="$SNAP/sparks-plan.json"
+keep_sparks_prepare() {
+  kp_t0="$(keep_now_ms)"
+  kp_rc=0
+  timeout -k 10 "$KEEP_PREPARE_TIMEOUT" node /srv/postmark-office/deploy/event-sparks-pass.mjs --prepare "$KEEP_SPARKS_PLAN" --world "$WORLD_CLONE" \
+      ${EVENT_DRAFTS_FROM:+--drafts-from "$EVENT_DRAFTS_FROM"} || kp_rc=$?
+  keep_pass sparks prepare "$kp_t0" "unlocked, rc $kp_rc"
+  [ "$kp_rc" = 0 ] || echo "[office-keep] event sparks: the preparation did not finish whole (exit $kp_rc: the lines above name why, or its deadline of ${KEEP_PREPARE_TIMEOUT} s passed) — an event it could not prepare waits; nothing was written" >&2
+  return 0
+}
 keep_sparks() {
   ks_before="$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null || echo none)"
   ks_t0="$(keep_now_ms)"
   sparks_rc=0
+  : > "$SNAP/sparks.completed"
   node /srv/postmark-office/deploy/event-sparks-pass.mjs \
       --town "$TOWN_CLONE" --key /srv/postmark-office/stamp-key.pem --world "$WORLD_CLONE" --registry "$REGISTRY_FILE" \
       --verified-head "$(cat "$KEEP_VERDICT" 2>/dev/null || echo unverified)" \
+      --plan "$KEEP_SPARKS_PLAN" --progress "$SNAP/sparks.completed" \
       ${EVENT_DRAFTS_FROM:+--drafts-from "$EVENT_DRAFTS_FROM"} || sparks_rc=$?
   echo "$sparks_rc" > "$SNAP/sparks.rc"
-  if [ "$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null || echo none)" != "$ks_before" ]; then echo moved > "$SNAP/sparks.progress"; echo x >> "$SNAP/sparks.moves"; else echo idle > "$SNAP/sparks.progress"; fi
-  keep_pass sparks apply "$ks_t0" "locked, rc $sparks_rc, head $(cat "$SNAP/sparks.progress")"
+  ks_done="$(cat "$SNAP/sparks.completed" 2>/dev/null || true)"
+  case "$ks_done" in ''|*[!0-9]*) ks_done=0 ;; esac
+  # progress is a completion landed: a staked one moves the head; a free one (drafts and a receipt in the store) may not
+  if [ "$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null || echo none)" != "$ks_before" ] || [ "$ks_done" -gt 0 ]; then echo moved > "$SNAP/sparks.progress"; else echo idle > "$SNAP/sparks.progress"; fi
+  [ "$ks_done" -gt 0 ] && printf '%s\n' "$ks_done" >> "$SNAP/sparks.moves"
+  keep_pass sparks apply "$ks_t0" "locked, rc $sparks_rc, completed $ks_done"
+  return 0
   case "$sparks_rc" in
     0) keep_step sparks ok ;;
     3) keep_step sparks skip prereq:clean_ledger ;;
     5) keep_step sparks skip prereq:verified_head
-       echo "[office-keep] event sparks WAIT — a staked completion met a head this tick has not verified (one landed before it moves the clone); the tick verifies the new head off the lock and asks again" >&2 ;;
+       echo "[office-keep] event sparks WAIT — a completion met a head this tick has not verified (one landed before it moves the clone), or a preparation that no longer stands; the tick verifies and prepares again off the lock and asks again" >&2 ;;
     4) keep_step sparks refused ledger-red
        echo "[office-keep] event sparks OFF — the ledger is red (stamp-verify above names the line), so no completion signs onto it; the next tick asks again" >&2 ;;
     *) keep_step sparks refused "exit:$sparks_rc"
@@ -584,6 +604,8 @@ keep_hearth_apply() {
   ) || echo "[office-keep] mint catch-up FAILED (non-fatal) — the plan's lines above name why; nothing reached the town clone" >&2
 # the plan's checkout is read by nothing after this (the landing takes $KEEP_CANDIDATE and $KEEP_MINT_PLAN): let it go, off the lock
 keep_release "$KEEP_WORK"
+# the due events' evidence, prepared off the lock for the landing's sparks to complete from (POS-1327)
+keep_sparks_prepare
 
 # ── THE LANDING, UNDER THE LOCK AGAIN, SHORT (POS-1166) ──────────────────────
 # Only the candidate's exact verified bytes, only onto the shared clone's unchanged arrival view; then the sparks and the Hearth
@@ -737,7 +759,12 @@ while [ "$(cat "$SNAP/sparks.rc" 2>/dev/null || echo none)" = 5 ] && [ ! -e "$SN
     ks_final="the town clone is not a clean commit with no unlanded record, so no verdict could stand for it"
   elif [ "$ks_idle" -ge 2 ]; then
     ks_final="two rounds landed no completion (another writer keeps moving the clone)"
+  elif [ "$(cat "$KEEP_VERDICT" 2>/dev/null)" = "$ks_head" ]; then
+    # the head is the one this tick already verified whole (what waited was a preparation, not a verdict): no verify again,
+    # only the preparation, off the lock (POS-1327)
+    keep_sparks_prepare
   else
+    keep_sparks_prepare
     ks_dir="$SNAP/sparks-$ks_round"
     ks_rc=0
     if timeout -k 10 "$KEEP_GIT_READ_TIMEOUT" git clone --local --no-checkout --quiet "$TOWN_CLONE" "$ks_dir" \
@@ -843,7 +870,8 @@ done
 kw_mint=none
 # landed is a push the town's main took (ok, or ok landed-unacked): a commit whose push was lost was unmade, and no-change is no mint
 case "$(grep "^push	" "$KEEP_STEPS" 2>/dev/null | tail -1)" in "push	ok	"|"push	ok	landed-unacked") kw_mint=landed ;; esac
-kw_sparks="$(grep -c x "$SNAP/sparks.moves" 2>/dev/null || true)"
+kw_sparks=0
+if [ -s "$SNAP/sparks.moves" ]; then while read -r kw_n; do case "$kw_n" in ''|*[!0-9]*) ;; *) kw_sparks=$((kw_sparks + kw_n)) ;; esac; done < "$SNAP/sparks.moves"; fi
 kw_hearth=none; [ -e "$SNAP/hearth.amended" ] && kw_hearth=amended
 echo "[office-keep] tick writes: mint ${kw_mint} · sparks ${kw_sparks:-0} landed · hearth ${kw_hearth}" >&2
 # THE PUBLICATION SNAPSHOT, OFF THE LOCK (POS-1166): seconds of checkout that no resident's write waits on any more

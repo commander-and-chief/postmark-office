@@ -61,6 +61,7 @@ import {
 } from "../tools/quest-pay-plan.mjs";
 import { townDate } from "../tools/bug-stage-plan.mjs";
 import { ballotFileName, ballotFromFile, ballotPostId, judgeActChoices, MACHINE_HANDS, STATE_SUBMISSIONS, STATE_STAKING, TOPIC_RE } from "../src/ballots.mjs";
+import { readPlanFile, writePlanFile } from "../src/keep-preparation.mjs";
 
 export const QUEST = "hearth-entry";
 export const TOPIC = "hearth-default";
@@ -310,17 +311,9 @@ export async function run({ town, owedFile = null, dry = false, topic = TOPIC, n
   return apply(plan, { town, owedFile, dry, now, today, env, log, err, act, fresh: true });
 }
 
-/** The plan, written whole (a rename over any earlier one), and read back only as this step's own kind. */
-export function writePlan(file, plan) {
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, `${JSON.stringify(plan)}\n`);
-  renameSync(tmp, file);
-}
-export function readPlan(file) {
-  const plan = JSON.parse(readFileSync(file, "utf8"));
-  if (plan?.kind !== PLAN_KIND || plan?.v !== 1) throw new Error(`${file} is not a Hearth joins plan`);
-  return plan;
-}
+/** The plan, written whole and read back only as this step's own kind (src/keep-preparation.mjs, the sparks' plans' too). */
+export const writePlan = (file, plan) => writePlanFile(file, plan);
+export const readPlan = (file) => readPlanFile(file, PLAN_KIND);
 
 /** The town door's own amend act, in this process, as the office's hand (the tick holds the town lock; the clone is freshly pulled). */
 async function defaultAct({ town, topic, choices, today, now, env }) {
