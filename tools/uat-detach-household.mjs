@@ -60,8 +60,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { UAT_MARKER } from "../src/uat-live-attachments.mjs";
 import { RETIRED_KIND } from "../src/static-keys.mjs";
 import { registryRowsVia } from "../src/registry-store.mjs";
@@ -258,8 +258,9 @@ export function registriesFor(rows, plan) {
  * pinned key, an unusable UAT trust): a check that could not run is never a pass.
  */
 export async function ledgerCheck(town, registries, { env = process.env } = {}) {
-  const { townTool } = await import("../src/town-tool.mjs");
-  const dir = dirname(townTool(town, "stamp-verify.mjs"));
+  // through the loader only (src/town-tool.mjs): the clone checked against the office's pins, the pinned copy loaded
+  const { importTownTool, pinnedToolsDir } = await import("../src/town-tool.mjs");
+  const dir = pinnedToolsDir(town, ["stamp-verify.mjs"]);
   const keyPath = join(dir, "stamp-pubkey.pem");
   if (!existsSync(keyPath)) throw new Error(`the office's pins carry no public key (${keyPath})`);
   const pubkeyPem = readFileSync(keyPath, "utf8");
@@ -268,7 +269,7 @@ export async function ledgerCheck(town, registries, { env = process.env } = {}) 
     const { uatHandoff } = await import("../src/stamp-trust.mjs");
     handoff = uatHandoff({ env, clone: town, base: pubkeyPem });
   }
-  const { verifyStampLedger } = await import(pathToFileURL(join(dir, "stamp-verify.mjs")).href);
+  const { verifyStampLedger } = await importTownTool(town, "stamp-verify.mjs");
   const run = (registry) => verifyStampLedger(town, { pubkeyPem, registry, ...(handoff ? { handoff } : {}) });
   const before = run(registries.before), after = run(registries.after), rejoin = run(registries.rejoin);
   const was = new Set(before.problems ?? []);
