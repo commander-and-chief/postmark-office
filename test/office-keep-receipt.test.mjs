@@ -49,7 +49,7 @@ function which(name) {
   }
   return null;
 }
-const REAL = ["git", "mktemp", "date", "cp", "cmp", "rm", "grep", "cat", "tail", "cut", "sleep", "chmod"];
+const REAL = ["git", "mktemp", "date", "cp", "cmp", "rm", "grep", "cat", "tail", "cut", "sleep", "chmod", "timeout"];
 const SH = which("dash") ?? which("sh");
 const missing = REAL.filter((n) => !which(n));
 const skip = process.platform === "win32" ? "the PATH-only seam needs symlinks and a POSIX shell (CI runs it)"
@@ -208,8 +208,48 @@ if (process.env.STUB_SPARKS_DUE || process.env.STUB_SPARKS_FREE) {
   process.exit(waited ? 5 : 0);
 }`),
   // The Hearth joins (STAR-237), right after the sparks and before the snapshot: its own exit, as the shell maps it (0 ok, 4 ok and owed, else refused)
-  "deploy/hearth-joins.mjs": plain("hearth_joins", `
-if (process.env.STUB_HEARTH_RC) process.exit(Number(process.env.STUB_HEARTH_RC));`),
+  // POS-1327: PREPARED off the lock (--prepare: reads its --town snapshot's head into the plan; trail "hearth_prepare"; STUB_HEARTH_PREP_RC
+  // is its own exit, STUB_HANG=hearth_prepare hangs it), APPLIED under it (--apply: trail "hearth_joins"; a plan whose head is not the
+  // live clone's answers 6, as the real step does; STUB_HEARTH_JOIN commits a joined design, as the amend act lands its commit;
+  // STUB_HEARTH_MOVE_AFTER_PREPARE lands another writer's commit right after the plan is written). Each records whether the town lock
+  // was free while it ran (a `flock -n` of its own, with the real flock), in <calls>.locks.
+  "deploy/hearth-joins.mjs": `${PRELUDE}
+import { execFileSync, spawnSync } from "node:child_process";
+import { writeFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const a = process.argv;
+const at = (f) => a[a.indexOf(f) + 1];
+const g = (dir, ...args) => execFileSync(${JSON.stringify(which("git") ?? "git")}, ["-C", dir, ...args], { encoding: "utf8" }).trim();
+const lockFree = () => (process.env.TOWN_LOCK && ${JSON.stringify(which("flock") ?? "")}
+  ? (spawnSync(${JSON.stringify(which("flock") ?? "")}, ["-n", process.env.TOWN_LOCK, ${JSON.stringify(which("true") ?? "true")}]).status === 0 ? "unlocked" : "locked") : "unknown");
+if (a.includes("--prepare")) {
+  trail("hearth_prepare");
+  appendFileSync(process.env.STUB_CALLS + ".locks", "hearth_prepare " + lockFree() + "\\n");
+  await outcome("hearth_prepare");
+  if (process.env.STUB_HEARTH_PREP_RC) process.exit(Number(process.env.STUB_HEARTH_PREP_RC));
+  writeFileSync(at("--prepare"), JSON.stringify({ kind: "hearth-joins-plan", v: 1, base: g(at("--town"), "rev-parse", "HEAD") }) + "\\n");
+  if (process.env.STUB_HEARTH_MOVE_AFTER_PREPARE && (process.env.STUB_HEARTH_MOVE_AFTER_PREPARE === "every" || !readFileSync(process.env.STUB_CALLS, "utf8").includes("hearth_moved"))) {
+    const live = at("--live-town");
+    appendFileSync(join(live, "WHITE_PAGES", "a-letter.md"), "a resident's letter\\n");
+    g(live, "add", "-A"); g(live, "commit", "-qm", "a resident's letter"); g(live, "push", "-q");
+    appendFileSync(process.env.STUB_CALLS, "hearth_moved\\n");
+  }
+  process.exit(0);
+}
+trail("hearth_joins");
+appendFileSync(process.env.STUB_CALLS + ".locks", "hearth_joins " + lockFree() + "\\n");
+await outcome("hearth_joins");
+if (a.includes("--apply")) {
+  const town = at("--town");
+  const plan = JSON.parse(readFileSync(at("--apply"), "utf8"));
+  if (plan.base !== g(town, "rev-parse", "HEAD")) { console.error("[hearth-joins] STALE (stub)"); process.exit(6); }
+  if (process.env.STUB_HEARTH_JOIN) {
+    writeFileSync(join(town, "WHITE_PAGES", "ballot-hearth-default.json"), JSON.stringify({ candidates: process.env.STUB_HEARTH_JOIN.split("|") }) + "\\n");
+    g(town, "add", "-A"); g(town, "commit", "-qm", "ballot: hearth-default · amend (by office's hand)"); g(town, "push", "-q");
+  }
+}
+if (process.env.STUB_HEARTH_RC) process.exit(Number(process.env.STUB_HEARTH_RC));
+`,
   // STAMP_LINES=store (POS-1166): the store's mint PLANS on the tick's snapshot (--prepare: appends its lines there and writes the
   // plan; STUB_FAIL=mint-run refuses it) and LANDS under the lock (--land: commits and pushes what the shell put in the shared
   // clone; STUB_HANG=land hangs it, STUB_STORE_MOVED=1 answers 4, the chain's head moved, nothing landed)
@@ -535,7 +575,7 @@ test("mint · a ledger that arrives red: mint refused ledger-red (exit 0 is not 
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
   });
   // POS-1035: the sparks pass runs (nothing is due here, so it judges no ledger; with an event due it refuses a red one, exit 4)
-  assert.deepEqual(calls(fx).slice(0, 8), ["registry", "settle", "standing", "gangway", "verify", "sparks", "hearth_joins", "settlements"]);
+  assert.deepEqual(calls(fx).slice(0, 9), ["registry", "settle", "standing", "gangway", "verify", "sparks", "hearth_prepare", "hearth_joins", "settlements"]);
   assert.deepEqual(verdicts(fx), ["red"], "the sparks hear the plan's red verdict, and verify nothing again under the lock");
   assert.ok(published(fx));
 });
@@ -660,6 +700,7 @@ test("mint · the landing's roll-back itself fails: rollback refused rollback-fa
     assert.deepEqual(steps(receipt(fx)), {
       ...GREEN, commit: "refused:commit-failed", push: "notrun", sync: "notrun", rollback: "refused:rollback-failed",
       sparks: "skip:prereq:clean_ledger", // the ledger was left holding lines nobody committed: no completion signs onto it
+      hearth_joins: "refused:prereq:clean_clone", // POS-1327: nor is a Hearth plan read for a view that is not a commit
     });
     assert.match(r.stderr, /ROLL-BACK FAILED/);
     assert.ok(published(fx));
@@ -801,7 +842,8 @@ test("POS-1030 · a lost push that cannot be confirmed is KEPT, and the next tic
   const arrived = fx.g("-C", fx.town, "rev-parse", "HEAD").trim();
   const r1 = run(fx, { ...PAYMENTS, STUB_REJECT_PUSH: "1", STUB_FETCH_FAIL_AFTER_PUSH: "1" });
   assert.equal(r1.status, 0, r1.stderr);
-  assert.deepEqual(steps(receipts(fx)[0]), { ...GREEN, push: "refused:push-failed", sync: "notrun", rollback: "refused:unconfirmed" });
+  // POS-1327: the Hearth plans nothing onto a clone holding a commit not known to have landed (the sizing's acceptance rule)
+  assert.deepEqual(steps(receipts(fx)[0]), { ...GREEN, push: "refused:push-failed", sync: "notrun", rollback: "refused:unconfirmed", hearth_joins: "refused:prereq:clean_clone" });
   const kept = fx.g("-C", fx.town, "rev-parse", "HEAD").trim();
   assert.equal(fx.g("-C", fx.town, "rev-parse", "HEAD^").trim(), arrived, "the uncertain commit is kept, on the head it was made on");
   assert.equal(unlandedRecord(fx), `${kept} ${arrived}`, "and recorded as the tick's");
@@ -825,7 +867,8 @@ test("POS-1030 · a push that landed but could not be confirmed is kept, and the
   gitWithFaults(fx);
   const r1 = run(fx, { ...PAYMENTS, STUB_PUSH_ACK_LOST: "1", STUB_FETCH_FAIL_AFTER_PUSH: "1" });
   assert.equal(r1.status, 0, r1.stderr);
-  assert.deepEqual(steps(receipts(fx)[0]), { ...GREEN, push: "refused:push-failed", sync: "notrun", rollback: "refused:unconfirmed" });
+  // POS-1327: the Hearth plans nothing onto a clone holding a commit not known to have landed (the sizing's acceptance rule)
+  assert.deepEqual(steps(receipts(fx)[0]), { ...GREEN, push: "refused:push-failed", sync: "notrun", rollback: "refused:unconfirmed", hearth_joins: "refused:prereq:clean_clone" });
   const landed = ORIGIN_LEDGER(fx);
   assert.equal(landed.length, 4, "the remote took it");
 
@@ -842,7 +885,7 @@ test("POS-1030 · another writer's commit on top of the unlanded one is never ta
   gitWithFaults(fx);
   const r1 = run(fx, { ...PAYMENTS, STUB_REJECT_PUSH: "1", STUB_PUSH_ON_TOP: "1" });
   assert.equal(r1.status, 0, r1.stderr);
-  assert.deepEqual(steps(receipts(fx)[0]), { ...GREEN, push: "refused:push-failed", sync: "notrun", rollback: "refused:moved" });
+  assert.deepEqual(steps(receipts(fx)[0]), { ...GREEN, push: "refused:push-failed", sync: "notrun", rollback: "refused:moved", hearth_joins: "refused:prereq:clean_clone" });
   assert.equal(fx.g("-C", fx.town, "log", "-1", "--format=%s").trim(), "another writer's commit, on top", "the other writer's commit stands");
   const ledger = ledgerOf(fx);
 
@@ -851,6 +894,7 @@ test("POS-1030 · another writer's commit on top of the unlanded one is never ta
   assert.deepEqual(steps(receipts(fx)[1]), {
     ...GREEN, mint: "refused:prereq:unlanded", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun",
+    hearth_joins: "refused:prereq:clean_clone", // POS-1327: nor is a Hearth join planned onto it
   });
   assert.equal(ledgerOf(fx), ledger, "nothing appended onto a tail main may never hold");
   assert.match(r2.stderr, /could not be settled \(moved\): it is KEPT/);
@@ -1181,6 +1225,7 @@ test("POS-1166 · a clone holding changes nobody committed at arrival: mint refu
   assert.deepEqual(steps(receipt(fx)), {
     ...GREEN, mint: "refused:prereq:clean_clone", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
+    hearth_joins: "refused:prereq:clean_clone", // POS-1327: the Hearth's plan, likewise, is only ever read from a commit
   });
   assert.match(r.stderr, /changes nobody committed at arrival/);
   assert.equal(calls(fx).includes("verify"), false, "no verdict about a view that is not a commit");
@@ -1253,10 +1298,86 @@ test("POS-1166 FIX · a clone dirty at arrival: no round is tried (no verdict co
   const r = run(fx, { ...DUE });
   assert.equal(r.status, 0, r.stderr);
   const s = steps(receipt(fx));
-  assert.deepEqual([s.mint, s.sparks, s.hearth_joins], ["refused:prereq:clean_clone", "skip:prereq:verified_head", "ok"]);
+  assert.deepEqual([s.mint, s.sparks, s.hearth_joins], ["refused:prereq:clean_clone", "skip:prereq:verified_head", "refused:prereq:clean_clone"]);
   assert.equal(calls(fx).includes("verify"), false, "nothing verified against a view that is not a commit");
   assert.match(r.stderr, /no verdict could stand for it/);
   assert.deepEqual(lines(fx, "sparked").map((l) => l.split(" ").slice(0, 2).join(" ")), ["free f"], "the free event is still taken; no staked one signs");
+});
+
+// ── POS-1327: THE HEARTH IS PREPARED OFF THE LOCK, APPLIED UNDER IT ──────────
+// Darko, 2026-12-03: "Week 50 train, Rivet sizes it today". The Hearth joins pass's reads (every design's history, the roll, the
+// ledger) grew with the town and held the lock with them. Each test below runs the real flock: the stub itself asks for the town
+// lock with `flock -n` while it runs, so "prepared off the lock" is a measurement, not a reading of the script.
+const locks = (fx) => lines(fx, "locks");
+
+test("POS-1327 · the Hearth is prepared with the town lock FREE and applied with it HELD; its own hold line, both pass lines, and the published head after it", { skip: flockSkip }, () => {
+  const fx = fixture(["row 1", "row 2"], { realFlock: true });
+  const r = run(fx, { ...OWED });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), GREEN);
+  assert.deepEqual(locks(fx), ["hearth_prepare unlocked", "hearth_joins locked"], "prepared outside every hold, applied inside one");
+  assert.match(r.stderr, /pass hearth_joins prepare \d+ ms \(unlocked, try 1, rc 0\)/);
+  assert.match(r.stderr, /pass hearth_joins apply \d+ ms \(locked, rc 0\)/);
+  assert.match(r.stderr, /pass sparks apply \d+ ms \(locked, rc 0, head idle\)/);
+  assert.match(r.stderr, /town lock held \d+ ms \(landing\)[\s\S]*town lock held \d+ ms \(hearth\)/, "the Hearth's hold is its own, after the landing's");
+  assert.match(r.stderr, /tick writes: mint landed · sparks 0 landed · hearth none/);
+  assert.equal(calls(fx).filter((c) => c === "hearth_prepare").length, 1);
+});
+
+test("POS-1327 · a design that joins lands its commit under the lock, and that commit is the head the panes publish; a quiet tick says so", { skip }, () => {
+  const fx = fixture();
+  const r = run(fx, { STUB_HEARTH_JOIN: "default|ember" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, ...NOTHING_OWED });
+  assert.equal(fx.g("-C", fx.town, "log", "-1", "--format=%s").trim(), "ballot: hearth-default · amend (by office's hand)");
+  assert.match(r.stderr, /tick writes: mint none · sparks 0 landed · hearth amended/, "no mint, but the tick wrote: never read as a quiet tick");
+  const quiet = fixture();
+  const q = run(quiet, {});
+  assert.match(q.stderr, /tick writes: mint none · sparks 0 landed · hearth none/, "the quiet tick, by what it wrote, not by its hold's label");
+});
+
+test("POS-1327 · another writer lands between the plan and its apply: the stale plan applies nothing, the tick prepares again from the new head and applies that", { skip: flockSkip }, () => {
+  const fx = fixture(["row 1", "row 2"], { realFlock: true });
+  const r = run(fx, { STUB_HEARTH_MOVE_AFTER_PREPARE: "once", STUB_HEARTH_JOIN: "default|ember" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, ...NOTHING_OWED });
+  assert.deepEqual(calls(fx).filter((c) => ["hearth_prepare", "hearth_moved", "hearth_joins"].includes(c)), ["hearth_prepare", "hearth_moved", "hearth_prepare", "hearth_joins"],
+    "the first plan is never applied; the second, read from the new head, is");
+  assert.match(r.stderr, /the town clone moved since its plan was read — nothing applied; preparing again from the new head/);
+  assert.deepEqual(fx.g("-C", fx.town, "log", "-2", "--format=%s").trim().split("\n"), ["ballot: hearth-default · amend (by office's hand)", "a resident's letter"],
+    "the resident's commit stands, and the join lands after it");
+  assert.equal((r.stderr.match(/town lock held \d+ ms \(hearth\)/g) ?? []).length, 2, "both Hearth holds are visible");
+});
+
+test("POS-1327 · the clone moves under BOTH plans: hearth_joins refused moved, nothing applied, and the tick still publishes its head", { skip }, () => {
+  const fx = fixture();
+  const r = run(fx, { STUB_HEARTH_MOVE_AFTER_PREPARE: "every", STUB_HEARTH_JOIN: "default|ember" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, ...NOTHING_OWED, hearth_joins: "refused:moved" });
+  assert.equal(calls(fx).includes("hearth_joins"), false, "no apply ran: a stale plan is never handed to the step");
+  assert.equal(fx.g("-C", fx.town, "log", "-1", "--format=%s").trim(), "a resident's letter", "no join landed");
+  assert.ok(published(fx));
+});
+
+test("POS-1327 · a preparation that fails, or outlives its deadline, is killed and writes nothing: hearth_joins refused prep-failed, no apply, the owed row untouched, the head still published", { skip }, async () => {
+  const fx = fixture();
+  const owed = join(fx.harbor, "hearth-entry-owed.json");
+  writeFileSync(owed, "a row a hand has not read yet\n");
+  const r = run(fx, { STUB_HEARTH_PREP_RC: "1" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, ...NOTHING_OWED, hearth_joins: "refused:prep-failed" });
+  assert.equal(calls(fx).includes("hearth_joins"), false);
+  assert.equal(readFileSync(owed, "utf8"), "a row a hand has not read yet\n", "never raised, replaced or cleared by a plan that did not read");
+  assert.ok(published(fx));
+  // the deadline: a preparation that hangs is killed at KEEP_PREPARE_TIMEOUT, and the tick goes on
+  const slow = fixture();
+  const t0 = Date.now();
+  const s = run(slow, { STUB_HANG: "hearth_prepare", KEEP_PREPARE_TIMEOUT: "2" });
+  assert.equal(s.status, 0, s.stderr);
+  assert.ok(Date.now() - t0 < 18000, `killed at its deadline, never waited out (${Date.now() - t0} ms)`);
+  assert.deepEqual(steps(receipt(slow)), { ...GREEN, ...NOTHING_OWED, hearth_joins: "refused:prep-failed" });
+  assert.match(s.stderr, /hearth joins NOT PREPARED \(exit 124: the lines above name why, or its deadline of 2 s passed\)/);
+  assert.ok(published(slow));
 });
 
 // The operator's read-only dry pass over prod's real clone (tools/keep-dry-pass.mjs): the old view's verdict against the
