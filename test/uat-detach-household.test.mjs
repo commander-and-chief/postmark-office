@@ -291,11 +291,14 @@ test("D3 · A JOIN ANEW: the new house's resident is reachable at once, and noth
   await oq("INSERT INTO households (slug, ord, name, accounts, residents, since, declared_by) VALUES ('fresh-start', 99, 'Fresh Start', $1::jsonb, '{tess-new}', '2026-12-04', 'tess-new')", [JSON.stringify([TESS])]);
   await oq("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('tess-new', $1, $2, '2026-12-04')", [TESS.login, TESS.id]);
   assert.deepEqual(await handlesOf(TESS), ["tess-new"], "the new pin answers; tess, tess-agent and tess-unpinned stay dropped");
-  const fresh = await mintHouseholdKey(P, TESS.id, TESS.login);
-  assert.deepEqual((await keyLookup(P, null, null, fresh))?.handles, new Set(["tess-new"]), "her new house's key acts for its own resident only");
-  for (const old of [k.tess, k.resident]) assert.equal(await keyLookup(P, null, null, old), null, "no old key acquires the new house");
+  // the old credentials, asked BEFORE any new key is minted: a mint rotates the human's old key away by itself, and would
+  // hide a detach that left it live (the flip that removed the pmk_ retirement stayed green here until this order)
+  for (const [name, old] of [["her own pmk_", k.tess], ["the resident-held pmk_", k.resident]])
+    assert.equal(await keyLookup(P, null, null, old), null, `${name} does not acquire the new house`);
   assert.equal(await claimLookup(P, null, null, k.claim), null);
   assert.equal(await berthLookup(P, null, null, k.berth), null, "the old berth does not upgrade into the new house");
+  const fresh = await mintHouseholdKey(P, TESS.id, TESS.login);
+  assert.deepEqual((await keyLookup(P, null, null, fresh))?.handles, new Set(["tess-new"]), "her new house's key acts for its own resident only");
 });
 
 // ── I · idempotent ───────────────────────────────────────────────────────────
@@ -403,6 +406,23 @@ test("C1 · THE STORE MOVED SINCE THE DRY RUN (a resident joined the house): the
   assert.deepEqual(await storeRows(), before);
 });
 
+test("C1b · THE STORE MOVES WHILE THE LEDGER IS CHECKED (a join lands between the plan and the lock): the locked read refuses", async () => {
+  await world();
+  const c = await office();
+  const dry = await dryRun(c, { household: "hedge-lane", check: NO_LEDGER });
+  let moved = null;
+  // the ledger check runs between the apply's first plan and its write transaction; a writer lands in exactly that gap
+  const racing = async () => {
+    await oq("UPDATE households SET residents = residents || '{tess-late}' WHERE slug = 'hedge-lane'");
+    moved = await storeRows();
+    return NO_LEDGER();
+  };
+  const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: racing });
+  assert.equal(r.status, "refused", JSON.stringify(r));
+  assert.match(r.reason, /moved under the lock/, "the dry run's digest matched; the locked re-read is what caught it");
+  assert.deepEqual(await storeRows(), moved, "nothing but the racing writer's own change");
+});
+
 test("C2 · A WRITER HOLDS THE CREDENTIAL TABLES (a sign-in mid-mint): busy, nothing changed; once it commits, its token is retired too", async () => {
   await world();
   const c = await office();
@@ -446,11 +466,11 @@ test("F1 · INSIDE THE TRANSACTION: the server is asked which database and role 
   const before = await storeRows();
   // the wrong role on the right database
   const ownerConn = await S.connect("world2_owner"); clients.push(ownerConn);
-  assert.match(await fenceRefusal(ownerConn), /acting as world2_owner, not office_api/);
+  assert.match(String(await fenceRefusal(ownerConn)), /acting as world2_owner, not office_api/);
   assert.equal((await dryRun(ownerConn, { household: "hedge-lane", check: NO_LEDGER })).status, "fenced");
   // the right role, and the fence names a database this is not: the tool's real fence on any other store reads the same
   const c = await office();
-  assert.match(await fenceRefusal(c, { database: "world2_elsewhere", role: "office_api" }), /connected database is world2_uat, not world2_elsewhere/);
+  assert.match(String(await fenceRefusal(c, { database: "world2_elsewhere", role: "office_api" })), /connected database is world2_uat, not world2_elsewhere/);
   const r = await applyDetach(c, { household: "hedge-lane", confirm: "x", note: NOTE, fence: { database: "world2_elsewhere", role: "office_api" }, check: NO_LEDGER });
   assert.equal(r.status, "fenced");
   assert.equal(await fenceRefusal(c), null, "control: the real fence passes on world2_uat as office_api");
@@ -463,7 +483,7 @@ test("F2 · A SERVER HOLDING world2_dev IS PROD'S: refused inside the transactio
   await su.query("CREATE DATABASE world2_dev OWNER world2_owner TEMPLATE template0");
   try {
     const c = await office();
-    assert.match(await fenceRefusal(c), /also holds a database named world2_dev/);
+    assert.match(String(await fenceRefusal(c)), /also holds a database named world2_dev/);
     assert.equal((await dryRun(c, { household: "hedge-lane", check: NO_LEDGER })).status, "fenced");
     // the migration on a store named world2_dev: the table, and no grant for the office's role
     const dev = await S.connect("world2_owner", "world2_dev");
@@ -484,11 +504,11 @@ test("F2 · A SERVER HOLDING world2_dev IS PROD'S: refused inside the transactio
 test("F3 · BEFORE ANY CONNECTION: no marker, prod's hostname, the wrong user, or anything naming a target refuses", async () => {
   const ok = { markerExists: () => true, host: () => "town-rig", user: () => "uat" };
   assert.equal(hostRefusal({}, ok), null, "control: UAT's box, UAT's user, a clean environment");
-  assert.match(hostRefusal({}, { ...ok, markerExists: () => false }), /marker is missing/);
-  assert.match(hostRefusal({}, { ...ok, host: () => "ip-172-31-39-65.us-east-2.compute.internal" }), /is prod's/);
-  assert.match(hostRefusal({}, { ...ok, user: () => "root" }), /running as root/);
+  assert.match(String(hostRefusal({}, { ...ok, markerExists: () => false })), /marker is missing/);
+  assert.match(String(hostRefusal({}, { ...ok, host: () => "ip-172-31-39-65.us-east-2.compute.internal" })), /is prod's/);
+  assert.match(String(hostRefusal({}, { ...ok, user: () => "root" })), /running as root/);
   for (const k of ["PGHOST", "PGDATABASE", "PGUSER", "PGPORT", "PGOPTIONS", "PGSERVICE", "WORLD2_PG_URL", "DATABASE_URL", "TOWN_PINS_DIR"])
-    assert.match(hostRefusal({ [k]: "x" }, ok), new RegExp(`names ${k}`), `${k} moves nothing; it refuses`);
+    assert.match(String(hostRefusal({ [k]: "x" }, ok)), new RegExp(`names ${k}`), `${k} moves nothing; it refuses`);
   for (const bad of [["--household", "h", "--dry-run", "--town", "/t", "--db", "world2_dev"], ["--household", "h", "--dry-run", "--town", "/t", "--url", "postgres://x"], ["--household", "h", "--dry-run", "--town", "/t", "--force"]])
     assert.match(parseArgs(bad).error, /unknown argument/, "no argument names a target, and there is no bypass switch");
   // main: refused before it reads or connects anything
