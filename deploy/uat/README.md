@@ -61,6 +61,55 @@ At each freeze: carry the frozen release, run `store-restore-scrub.sh` (a fresh 
 
 **The notary is masked on UAT, on purpose.** Its job is to push a certified snapshot off-box, and nothing from UAT pushes off-box (Wright, CORE-165, 2026-11-24). Its first runs failed only because UAT had no notary checkout, and the fix is not to give it one. Leave it masked.
 
+## Detaching one household (POS-1330)
+
+**Why.** Darko, 2026-12-03 (CORE-210/a): "Un-join testers the present way and accept the red record on the test site this week". The option he chose ends: "Rivet builds a detach the check does not trip, on the week 50 train." The present way negates the tester's pins. The pins are also the stamp ledger's identity, so the tester's old welcome lines then fail LAWFUL and UAT's tick mints nothing. `detach-household.sh` un-joins a household and leaves every pin, date, retirement, resident, signed line and the verifier alone. It records the un-join in UAT's own live-attachment overlay (`world2/schema/104_uat_live_attachments.sql`), which UAT's sign-in reads (`src/uat-live-attachments.mjs`) and prod's never does.
+
+**Before it can be used, once (Jetto).** The wrapper checks each of these, and refuses until all hold:
+1. **The code.** A release carrying POS-1330 is carried to `/srv/postmark-office`, and `postmark-office.service` has been restarted since. The running sign-in must read the overlay, or a detach would not be honoured.
+2. **The schema.** `world2_uat` has migration 104. `store-restore-scrub.sh` applies it to every fresh copy (its probe is in `world2/tools/migrations-landed.mjs`). On the copy UAT holds now, apply it once by hand, as the file's header says, as `world2_owner`. On a database not named `world2_dev`, `office_api` gets SELECT and INSERT on the table and nothing more. On prod's `world2_dev` it gets nothing.
+3. **The binding.** The office's `WORLD2_PG_URL` in `/etc/postmark-office.env` is exactly `postgres://office_api:<UAT password>@localhost:5432/world2_uat` (the template's line). The detach writes as that same role, to that same database, and nothing else. The backend's fixed target is `127.0.0.1:5432/world2_uat` as `office_api`. Inside its transaction it reads back from the server that the database is `world2_uat`, that the role is `office_api`, and that the server holds no `world2_dev`.
+4. **The box.** The marker (`/etc/postmark-uat/marker`), the `uat` user, and a hostname that is not prod's (`lib.sh`). If `/etc/postmark-uat/stamp-trust.json` is present, `uat` must be able to read it: the ledger check verifies with UAT's trust, as the keep does.
+
+**The order, per household:**
+```
+sudo bash deploy/uat/detach-household.sh --household <slug> --dry-run
+#   names each account (login, id), the residents whose attachment ends, what it would retire (counts only),
+#   the ledger check (lines, problems now, none added), and the digest
+sudo bash deploy/uat/detach-household.sh --household <slug> --apply --confirm <digest> --note "jetto, CORE-210"
+```
+`--account <gh_id>` (repeatable) detaches only those accounts of a house that holds several. Without it, every account the house lists is detached. Running it a second time answers `already detached` and changes nothing. Each tester then signs out of UAT and in again, arrives as a newcomer, and can start at J1. When they join again, their new household's keys are new.
+
+**What one apply does, in one transaction:**
+- the selected accounts leave the house's `accounts`, so the join's one-household rule lets them found anew;
+- their old credentials are retired, so none comes back when they join again:
+  - OAuth access and refresh tokens;
+  - household keys (`pmk_`, in the human's hand or a resident's);
+  - claims (`pmc_`);
+  - the bearer of each berth they co-signed;
+  - every static key that names only detached residents of this house (a `retired` row, which the static-key import then refuses);
+- one overlay row per account, naming those residents.
+
+The pins, the households' residents, the printed registry and the ledger are not touched. The receipt and the overlay row carry counts, households, handles, logins and ids, never a key, a token, a hash or the password.
+
+**What it refuses (nothing changes):**
+- **An account the PRESENT way already detached** (it is not in the house's `accounts`, and pins carry its negative id).
+- **An account another house also lists.**
+- **An account that would still sign in as a resident of another house,** through a pin or a `github:` line. It would not arrive as a newcomer.
+- **A static key a person has to decide on:** one that names a detached resident beside one who stays, or a detached resident under another household's name.
+- **A detach that would trip the check.** Before writing, it runs the office's pinned verifier over UAT's town clone three times: as the store is, with the accounts removed, and with them removed and listed by a later house (a join anew). A problem the second or third run finds that the first did not refuses the detach, naming the line. This matters because the verifier folds `gh:<id>` into the house that lists the account, with no date. A welcome whose line and recipient spell one house two ways (`gh:<id>` against `hh:<slug>`) is lawful only through that fold.
+- **Anything that moved since the dry run:** the digest differs. So do two writers at once (a 2-second lock wait).
+
+**What it is not: Jetto's trusted restoration.** UAT already holds households the present way detached (CORE-210: negative pins), and its ledger stays red until they are repaired. One clean detach cannot clear that baseline. The repair is a separate, trusted operator step, and never this tool's:
+- restore each damaged pin's id from the trusted before-state;
+- keep those testers' accounts out of their old houses, and record each one's attachment in `uat_live_attachments` (one row per house and account, naming its residents), so they stay un-joined;
+- reconcile any join they have made since, and every field the exports changed;
+- then establish a full green verify and record the ledger's line count before the first clean detach is tried.
+
+Never guess an id from `abs(id)`, never import saved rows wholesale, never waive LAWFUL or rewrite a signed line. Undoing a clean detach is also the owner's hand: put the account back and delete its overlay row. A fresh store restore (`store-restore-scrub.sh`) brings every account back from prod's copy, whose overlay is empty, so every detach has to be run again after one.
+
+**Not permission.** This build's go is not a go to run it. A trial on UAT needs the approved release installed with the binding above, on Jetto's word.
+
 ## Checked before UAT is trusted
 
 - **The cap holds, and the meeps aren't slowed:** a load inside `uat.slice` stays on cores 12–15 and under 16 GB, while the meeps' rounds keep their timings. The receipt goes on CORE-160 before UAT's first load run.

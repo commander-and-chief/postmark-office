@@ -33,6 +33,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { asPaper } from "./paperwork.mjs";
 import { probeOf } from "./index-probe.mjs";
 import { loadPins } from "./registry-store.mjs";
+import { liveDetachments, pinDetached, loginDetached } from "./uat-live-attachments.mjs"; // POS-1330: UAT's un-join, read on UAT only
 import { clientIp } from "./bouncer.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { CHARTERED_SHORES } from "../tools/harbor-watch.mjs";
@@ -236,15 +237,33 @@ async function storePins(env) {
   return pins;
 }
 
+/** UAT's live attachments could not be read while UAT asks for them (POS-1330): the same refusal, its own words. */
+export class DetachmentsUnreadable extends SignInUnreadable {
+  constructor(why) {
+    super(why);
+    this.hint = `this is UAT, and the office could not read its live attachments (uat_live_attachments), so it cannot say which residents this account still holds here. Nothing was decided; ${faultLogged(this.defect, { message: why })}`;
+  }
+}
+
+async function storeDetachments(env) {
+  try { return await liveDetachments(env); } catch (e) { throw new DetachmentsUnreadable(String(e?.message ?? e).slice(0, 120)); }
+}
+
+// UAT'S UN-JOIN (POS-1330). On UAT only, an (account, handle) attachment a detach recorded is dropped here, from both
+// roads: the pin match and the login fallback. Every pinned handle still enters `pinnedHandles`, so dropping a pin's
+// attachment never hands its handle to the login road. Off UAT `detached` is null and nothing below changes
+// (src/uat-live-attachments.mjs).
 export async function householdFor(db, ghId, ghLogin, env = process.env) {
   const handles = new Set();
   const pinnedHandles = new Set();
-  for (const [handle, rec] of Object.entries(await storePins(env))) {
+  const pins = await storePins(env);
+  const detached = await storeDetachments(env);
+  for (const [handle, rec] of Object.entries(pins)) {
     pinnedHandles.add(handle);
-    if (rec && rec.id === ghId) handles.add(handle);
+    if (rec && rec.id === ghId && !pinDetached(detached, ghId, handle)) handles.add(handle);
   }
   const login = (ghLogin ?? "").toLowerCase();
-  if (login) for (const h of loginIndex(db, pinnedHandles).get(login) ?? []) handles.add(h);
+  if (login) for (const h of loginIndex(db, pinnedHandles).get(login) ?? []) if (!loginDetached(detached, ghId, login, h)) handles.add(h);
   if (!handles.size) return null;
   // The arrival-ladder stamp (Keemin-ruled 2026-08-16): a household none of
   // whose handles stand in the residents index lives at the HARBOR — read +
