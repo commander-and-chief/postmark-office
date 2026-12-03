@@ -886,7 +886,11 @@ export async function prepareCompletion(row, { now = Date.now(), edges = [], env
   const collect = {};
   const evidence = inputs ? composeEventEvidence(inputs, { collect }) : null;
   const whole = evidence?.complete && evidence.room_history === "complete";
-  const decl = whole ? sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) }) : null;
+  let decl = null;
+  // A WORLD PIN STOP is not a preparation failure: no declaration is prepared, and the completion meets the same stop itself under the
+  // lock and refuses by name (503 world-pin-mismatch), exactly as it did before (a failed preparation would only wait, every tick)
+  try { decl = whole ? sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) }) : null; }
+  catch (e) { if (!(await import("./world-tool.mjs")).isWorldPinStop(e)) throw e; }
   return { v: 1, kind: "event-completion-preparation", event: row.id, row: prep.digestOf(row), fence, evidence, membership: collect.membership ?? null, decl };
 }
 
@@ -904,14 +908,10 @@ const stalePreparation = (why) => ({ error: { code: 409, reason: "stale-preparat
   hint: "nothing was written; the keeping tick prepares it again off the lock and asks again" } });
 
 /**
- * The evidence a completion stands on: the preparation's, fenced (POS-1327), or read whole here when none is handed (a hand run, the
- * replay, a test): `{ evidence, collect, decl? }`, or `{ stale }`.
+ * The evidence a completion stands on when the keeping tick handed a preparation (POS-1327): the preparation's, fenced,
+ * `{ evidence, collect, decl }`, or `{ stale }`. With none handed (a hand run, the replay, a test) each completion reads it whole.
  */
-async function evidenceFor(row, { preparation, pen, now, edges, env }) {
-  if (preparation === undefined) {
-    const collect = {};
-    return { evidence: await eventEvidenceReleased(pen, row, { now, edges, collect, env }), collect };   // the composition runs after the pen is released (POS-1203)
-  }
+async function preparedEvidence(row, preparation, { env }) {
   const why = preparation ? await preparedStale(row, preparation, { env }) : "none was made for it";
   if (why) return { stale: why };
   return { evidence: preparation.evidence, collect: preparation.membership ? { membership: preparation.membership } : {}, decl: preparation.decl ?? null };
@@ -945,7 +945,10 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
     const { join } = await import("node:path");
 
     // 1 · the evidence: prepared off the lock and fenced here (POS-1327), or read whole (no transaction)
-    const got = await evidenceFor(row, { preparation, pen, now, edges, env });
+    const read = {};
+    const got = preparation === undefined
+      ? { evidence: await eventEvidenceReleased(pen, row, { now, edges, collect: read, env }), collect: read }   // composed after the pen is released (POS-1203)
+      : await preparedEvidence(row, preparation, { env });
     if (got.stale) return stalePreparation(got.stale);
     const { evidence, collect } = got;
     if (!evidence?.complete) return held("its window is not over yet");
@@ -1071,7 +1074,10 @@ async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, 
   const pen = await import("./world2-pen.mjs");
   const store = await import("./events-store.mjs");
   const journal = await import("./world-journal.mjs");
-  const got = await evidenceFor(row, { preparation, pen, now, edges, env });   // POS-1327, as completeEvent does
+  const read = {};   // POS-1327, as completeEvent does
+  const got = preparation === undefined
+    ? { evidence: await eventEvidenceReleased(pen, row, { now, edges, collect: read, env }), collect: read }
+    : await preparedEvidence(row, preparation, { env });
   if (got.stale) return stalePreparation(got.stale);
   const { evidence, collect } = got;
   if (!evidence?.complete) return held("its window is not over yet");

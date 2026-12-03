@@ -292,7 +292,6 @@ keep_sparks() {
   if [ "$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null || echo none)" != "$ks_before" ] || [ "$ks_done" -gt 0 ]; then echo moved > "$SNAP/sparks.progress"; else echo idle > "$SNAP/sparks.progress"; fi
   [ "$ks_done" -gt 0 ] && printf '%s\n' "$ks_done" >> "$SNAP/sparks.moves"
   keep_pass sparks apply "$ks_t0" "locked, rc $sparks_rc, completed $ks_done"
-  return 0
   case "$sparks_rc" in
     0) keep_step sparks ok ;;
     3) keep_step sparks skip prereq:clean_ledger ;;

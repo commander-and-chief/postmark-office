@@ -173,8 +173,34 @@ if (process.env.STUB_OTHER_WRITER) {
   // The event-sparks pass (POS-1035), after the mint's commit and before the snapshot. Its one guard is the real pass's: a stamp
   // ledger holding lines nobody committed is not touched (exit 3, the next tick asks again). Otherwise nothing is due here.
   // POS-1166: it records the verdict it was handed (--verified-head) beside the trail, one line per call.
-  "deploy/event-sparks-pass.mjs": plain("sparks", `
-import { execFileSync } from "node:child_process";
+  // POS-1327: PREPARED off the lock (--prepare <plan>: trail "sparks_prepare", the town lock's state in <calls>.locks as the Hearth
+  // stub records it; it writes the plan, numbered by how many preparations the tick has made; STUB_SPARKS_PREP_RC is its own exit,
+  // no plan written; STUB_HANG=sparks_prepare hangs it). APPLIED under the lock (--plan <plan>): with no plan, or a plan numbered
+  // STUB_SPARKS_STALE or lower (a preparation an interleaved write overtook), every due event waits (exit 5) and nothing is written,
+  // as the real pass's stale-preparation wait; --progress <file> gets the completions this call landed.
+  "deploy/event-sparks-pass.mjs": `${PRELUDE}
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync as planThere, readFileSync as readPlan, writeFileSync as writePlan } from "node:fs";
+const lockFree = () => (process.env.TOWN_LOCK && ${JSON.stringify(which("flock") ?? "")}
+  ? (spawnSync(${JSON.stringify(which("flock") ?? "")}, ["-n", process.env.TOWN_LOCK, ${JSON.stringify(which("true") ?? "true")}]).status === 0 ? "unlocked" : "locked") : "unknown");
+if (process.argv.includes("--prepare")) {
+  trail("sparks_prepare");
+  appendFileSync(process.env.STUB_CALLS + ".locks", "sparks_prepare " + lockFree() + "\\n");
+  await outcome("sparks_prepare");
+  if (process.env.STUB_SPARKS_PREP_RC) process.exit(Number(process.env.STUB_SPARKS_PREP_RC));
+  const count = process.env.STUB_CALLS + ".sparks-preps";
+  appendFileSync(count, "x");
+  writePlan(process.argv[process.argv.indexOf("--prepare") + 1], JSON.stringify({ kind: "event-sparks-plan", v: 1, n: readPlan(count, "utf8").length }) + "\\n");
+  process.exit(0);
+}
+trail("sparks");
+appendFileSync(process.env.STUB_CALLS + ".locks", "sparks " + lockFree() + "\\n");
+const progress = (n) => { if (process.argv.includes("--progress")) writePlan(process.argv[process.argv.indexOf("--progress") + 1], n + "\\n"); };
+progress(0);
+const planAt = process.argv.includes("--plan") ? process.argv[process.argv.indexOf("--plan") + 1] : null;
+const plan = planAt && planThere(planAt) ? JSON.parse(readPlan(planAt, "utf8")) : null;
+const prepared = !planAt || (plan?.kind === "event-sparks-plan" && plan.n > Number(process.env.STUB_SPARKS_STALE || 0));
+appendFileSync(process.env.STUB_CALLS + ".plans", (planAt ? (plan ? "n" + plan.n : "none") : "unplanned") + (prepared ? "" : " stale") + "\\n");
 const town = process.argv[process.argv.indexOf("--town") + 1];
 appendFileSync(process.env.STUB_CALLS + ".verdict", process.argv[process.argv.indexOf("--verified-head") + 1] + "\\n");
 const dirty = execFileSync(${JSON.stringify(which("git") ?? "git")}, ["-C", town, "status", "--porcelain", "--", ${JSON.stringify(LEDGER)}], { encoding: "utf8" }).trim();
@@ -192,11 +218,17 @@ if (process.env.STUB_SPARKS_DUE || process.env.STUB_SPARKS_FREE) {
   const verified = process.argv[process.argv.indexOf("--verified-head") + 1];
   const log = process.env.STUB_CALLS + ".sparked";
   const done = existsSync(log) ? readFileSync(log, "utf8") : "";
-  for (const f of (process.env.STUB_SPARKS_FREE || "").split("|").filter(Boolean)) if (!done.includes("free " + f + " ")) appendFileSync(log, "free " + f + " " + g("rev-parse", "HEAD") + "\\n");
-  let waited = 0;
+  let waited = 0, completed = 0;
+  for (const f of (process.env.STUB_SPARKS_FREE || "").split("|").filter(Boolean)) {
+    if (done.includes("free " + f + " ")) continue;
+    if (!prepared) { waited += 1; continue; }
+    appendFileSync(log, "free " + f + " " + g("rev-parse", "HEAD") + "\\n");
+    completed += 1;
+  }
   for (const name of (process.env.STUB_SPARKS_DUE || "").split("|").filter(Boolean)) {
     const held = readFileSync(join(town, ${JSON.stringify(LEDGER)}), "utf8").split("\\n").filter(Boolean);
     if (held.some((l) => l.startsWith("spark " + name + " after:"))) continue;
+    if (!prepared) { waited += 1; continue; }
     if (verified === "red") process.exit(4);
     const head = g("rev-parse", "HEAD");
     if (verified !== head) { waited += 1; continue; }
@@ -204,9 +236,13 @@ if (process.env.STUB_SPARKS_DUE || process.env.STUB_SPARKS_FREE) {
     g("commit", "-qam", "spark: " + name);
     g("push", "-q");
     appendFileSync(log, "staked " + name + " " + head + "\\n");
+    completed += 1;
   }
+  progress(completed);
   process.exit(waited ? 5 : 0);
-}`),
+}
+await outcome("sparks");
+`,
   // The Hearth joins (STAR-237), right after the sparks and before the snapshot: its own exit, as the shell maps it (0 ok, 4 ok and owed, else refused)
   // POS-1327: PREPARED off the lock (--prepare: reads its --town snapshot's head into the plan; trail "hearth_prepare"; STUB_HEARTH_PREP_RC
   // is its own exit, STUB_HANG=hearth_prepare hangs it), APPLIED under it (--apply: trail "hearth_joins"; a plan whose head is not the
@@ -575,7 +611,7 @@ test("mint · a ledger that arrives red: mint refused ledger-red (exit 0 is not 
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
   });
   // POS-1035: the sparks pass runs (nothing is due here, so it judges no ledger; with an event due it refuses a red one, exit 4)
-  assert.deepEqual(calls(fx).slice(0, 9), ["registry", "settle", "standing", "gangway", "verify", "sparks", "hearth_prepare", "hearth_joins", "settlements"]);
+  assert.deepEqual(calls(fx).slice(0, 10), ["registry", "settle", "standing", "gangway", "verify", "sparks_prepare", "sparks", "hearth_prepare", "hearth_joins", "settlements"]);
   assert.deepEqual(verdicts(fx), ["red"], "the sparks hear the plan's red verdict, and verify nothing again under the lock");
   assert.ok(published(fx));
 });
@@ -1315,10 +1351,11 @@ test("POS-1327 · the Hearth is prepared with the town lock FREE and applied wit
   const r = run(fx, { ...OWED });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), GREEN);
-  assert.deepEqual(locks(fx), ["hearth_prepare unlocked", "hearth_joins locked"], "prepared outside every hold, applied inside one");
+  assert.deepEqual(locks(fx), ["sparks_prepare unlocked", "sparks locked", "hearth_prepare unlocked", "hearth_joins locked"], "prepared outside every hold, applied inside one");
   assert.match(r.stderr, /pass hearth_joins prepare \d+ ms \(unlocked, try 1, rc 0\)/);
   assert.match(r.stderr, /pass hearth_joins apply \d+ ms \(locked, rc 0\)/);
-  assert.match(r.stderr, /pass sparks apply \d+ ms \(locked, rc 0, head idle\)/);
+  assert.match(r.stderr, /pass sparks prepare \d+ ms \(unlocked, rc 0\)/);
+  assert.match(r.stderr, /pass sparks apply \d+ ms \(locked, rc 0, completed 0\)/);
   assert.match(r.stderr, /town lock held \d+ ms \(landing\)[\s\S]*town lock held \d+ ms \(hearth\)/, "the Hearth's hold is its own, after the landing's");
   assert.match(r.stderr, /tick writes: mint landed · sparks 0 landed · hearth none/);
   assert.equal(calls(fx).filter((c) => c === "hearth_prepare").length, 1);
@@ -1378,6 +1415,54 @@ test("POS-1327 · a preparation that fails, or outlives its deadline, is killed 
   assert.deepEqual(steps(receipt(slow)), { ...GREEN, ...NOTHING_OWED, hearth_joins: "refused:prep-failed" });
   assert.match(s.stderr, /hearth joins NOT PREPARED \(exit 124: the lines above name why, or its deadline of 2 s passed\)/);
   assert.ok(published(slow));
+});
+
+// ── POS-1327: THE SPARKS ARE PREPARED OFF THE LOCK, APPLIED UNDER IT ─────────
+// The pass's evidence (every say, the presence, the anchors, the archive, the settlements, the blessed provider) is read off the lock
+// into the tick's plan; under the lock a completion uses it only while it stands (the pass's own fence: src/keep-preparation.mjs, the
+// real-store tests in test/event-sparks.test.mjs). Here, the tick's side: where each runs, and what a missing or stale plan does.
+test("POS-1327 · the sparks are prepared with the town lock FREE and applied with it HELD, in the landing and in every round; the batch still completes in one tick", { skip: flockSkip }, () => {
+  const fx = fixture(["row 1", "row 2"], { realFlock: true });
+  const r = run(fx, { ...OWED, ...DUE });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), GREEN);
+  assert.deepEqual(locks(fx).filter((l) => l.startsWith("sparks")), ["sparks_prepare unlocked", "sparks locked", "sparks_prepare unlocked", "sparks locked", "sparks_prepare unlocked", "sparks locked"],
+    "each apply (the landing's, then one per round) after its own preparation, outside every hold");
+  assert.deepEqual(lines(fx, "plans"), ["n1", "n2", "n3"], "each apply hands the newest plan");
+  assert.deepEqual(lines(fx, "sparked").map((l) => l.split(" ").slice(0, 2).join(" ")), ["free f", "staked a", "staked b", "staked c"]);
+  assert.match(r.stderr, /pass sparks apply \d+ ms \(locked, rc 5, completed 2\)/, "the landing's pass: the free event and a");
+  assert.match(r.stderr, /tick writes: mint landed · sparks 4 landed · hearth none/);
+});
+
+test("POS-1327 · a sparks preparation an interleaved write overtook applies nothing: the event waits, a round prepares it again off the lock (no second verify of the same head) and it completes", { skip }, () => {
+  const fx = fixture();
+  const r = run(fx, { ...OWED, STUB_SPARKS_DUE: "a", STUB_SPARKS_STALE: "1" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), GREEN);
+  assert.deepEqual(lines(fx, "plans"), ["n1 stale", "n2"], "the stale preparation is refused before any effect, and the fresh one applied");
+  assert.deepEqual(lines(fx, "sparked").map((l) => l.split(" ").slice(0, 2).join(" ")), ["staked a"], "a completes once");
+  assert.deepEqual(ORIGIN_LEDGER(fx).filter((l) => l.startsWith("spark ")), ["spark a after:mint row 3"]);
+  assert.equal(calls(fx).filter((c) => c === "verify").length, 2, "the plan's two verifies only: the round's head was already the verdict");
+  assert.match(r.stderr, /town lock held \d+ ms \(sparks round 1\)/);
+  assert.doesNotMatch(r.stderr, /sparks round 2/);
+});
+
+test("POS-1327 · a sparks preparation that fails, or outlives its deadline, writes nothing: every due event waits (none signs, the free one is not taken), and the tick closes", { skip }, () => {
+  for (const [why, env] of [["fails", { STUB_SPARKS_PREP_RC: "1" }], ["hangs", { STUB_HANG: "sparks_prepare", KEEP_PREPARE_TIMEOUT: "2" }]]) {
+    const fx = fixture();
+    const t0 = Date.now();
+    const r = run(fx, { ...OWED, ...DUE, ...env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(Date.now() - t0 < 40000, `${why}: killed at its deadline, never waited out (${Date.now() - t0} ms)`);
+    assert.deepEqual(steps(receipt(fx)), { ...GREEN, sparks: "skip:prereq:verified_head" }, why);
+    assert.deepEqual(lines(fx, "sparked"), [], `${why}: nothing completed`);
+    assert.equal(ORIGIN_LEDGER(fx).some((l) => l.startsWith("spark ")), false, `${why}: nothing signed`);
+    assert.ok(lines(fx, "plans").every((l) => l === "none stale"), `${why}: every apply met no plan: ${lines(fx, "plans").join(", ")}`);
+    assert.match(r.stderr, why === "fails" ? /event sparks: the preparation did not finish whole \(exit 1:/ : /event sparks: the preparation did not finish whole \(exit 124:/);
+    assert.equal(calls(fx).filter((c) => c === "sparks").length, 3, `${why}: the landing's pass and two idle rounds, then the next tick`);
+    assert.equal(calls(fx).filter((c) => c === "hearth_joins").length, 1);
+    assert.ok(published(fx));
+  }
 });
 
 // The operator's read-only dry pass over prod's real clone (tools/keep-dry-pass.mjs): the old view's verdict against the

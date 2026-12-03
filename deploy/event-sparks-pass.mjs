@@ -149,10 +149,16 @@ export async function prepareMain(argv = process.argv.slice(2), env = process.en
   let was = null;
   try { was = prep.readPlanFile(file, PLAN_KIND); } catch { /* no plan yet, or one that does not read: everything is prepared */ }
   if (was?.world !== worldId) was = null;   // another World since: nothing it read stands
-  const { createHearingWindow } = await import("../src/hearing-window.mjs");
-  const edges = due.length ? await completionEdges(world, createHearingWindow) : [];
   const entries = {};
   const count = { due: due.length, prepared: 0, kept: 0, failed: 0 };
+  const done = () => {
+    prep.writePlanFile(file, { v: 1, kind: PLAN_KIND, at: new Date(now).toISOString(), world: worldId, entries });
+    console.log(JSON.stringify({ prepared: count.prepared, kept: count.kept, failed: count.failed, due: count.due }));
+    return count.failed ? 1 : 0;
+  };
+  if (!due.length) return done();   // a quiet tick reads no settlement
+  const { createHearingWindow } = await import("../src/hearing-window.mjs");
+  const edges = await completionEdges(world, createHearingWindow);
   for (const row of due) {
     const old = was?.entries?.[row.id];
     try {
@@ -164,9 +170,7 @@ export async function prepareMain(argv = process.argv.slice(2), env = process.en
       console.error(`[event-sparks] ${row.id} could not be prepared (${String(e?.defect ?? e?.message ?? e).split("\n")[0]}): it waits, nothing written`);
     }
   }
-  prep.writePlanFile(file, { v: 1, kind: PLAN_KIND, at: new Date(now).toISOString(), world: worldId, entries });
-  console.log(JSON.stringify({ prepared: count.prepared, kept: count.kept, failed: count.failed, due: count.due }));
-  return count.failed ? 1 : 0;
+  return done();
 }
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
