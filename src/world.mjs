@@ -32,6 +32,7 @@ import {
   // draftDeltaForKey is reached through world2-guards' guardedDraftsForKey, which unions it with the record (POS-5 slice 1; the sqlite draftsForKey went with dynamic.db, POS-269)
   draftBranch,
   engineDirAt,
+  importBlessedWorldTool,
   importEngineAt,
   mainRef,
   publishedSkeleton,
@@ -39,12 +40,14 @@ import {
   readAtRef,
   resolvedWorldHousehold,
 } from "./world-branches.mjs";
+import { WORLD_MODULES, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
 import { carryForecast } from "./carry-forecast.mjs"; // POS-441: a move carries your household's marks; the door forecasts it
 import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CLASS_VOICE, anchorAt, appendActFlipped, appendJournal, filedPathOfAt, frozenFilingAt, laneFlipped, mirrorLaneAct, pathFor, pinWitnesses, singleLogEnabled } from "./world-journal.mjs"; // POS-5 slice 1: the one append-only log
 // The declared-parent law (postmark#3020) — the word, the predicate and the
 // sentence, minted once and shared with the crossing's write-down.
 import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsideParentBounce } from "./mark-declared-parent.mjs";
-import { guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
+import { amendmentBeforeRecord, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
+import { amendmentLossAnswer, journalLoss } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
 import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock } from "./world-stake.mjs"; // P3 draft, append-shaped
 import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's half of the confirmation step
 import { visitorRulesGate } from "./visitor-rules.mjs"; // POS-300: a berth reads the town's rules for visitors before its first say
@@ -147,7 +150,14 @@ function engineDir() {
   return engineDirAt(WORLD_CLONE);
 }
 
-const engineImport = (file) => import(pathToFileURL(join(engineDir(), "tools", file)));
+// THE TWO NEXT TO THE STORE, UNDER THE WORLD PINS (POS-1078 /a, Darko 2026-11-16: "Only the store ones"; /c, 2026-11-30).
+// marks-fold.mjs and consent.mjs load from the blessing under the at rule (world-branches.mjs § importBlessedWorldTool): a
+// blessing inside the pins' history runs its own code as before, a later one runs the pinned copy, and one whose copy differs
+// stops by name (WORLD_PIN_MISMATCH), which a caller never reads as "an older engine". The other modules load from the
+// blessing as before (accepted as they are, POS-1078 /a).
+const engineImport = (file) => WORLD_MODULES.includes(file)
+  ? importBlessedWorldTool(WORLD_CLONE, file)
+  : import(pathToFileURL(join(engineDir(), "tools", file)));
 
 // IS THIS A SPARK? THE WORLD'S ANSWER, NEVER THE OFFICE'S (POS-1035, placement A; World #391 at 3dee06d4). The World owns the
 // spark class and its place rules: `tools/mark-kind.mjs § isSparkIn` over the class index of the marks in hand. An engine that
@@ -155,9 +165,9 @@ const engineImport = (file) => import(pathToFileURL(join(engineDir(), "tools", f
 // never placed by a rule this office made up. `sparkWorld()` hands back the engine's spark helpers too, or null.
 async function sparkWorld() {
   try {
-    const [mk, sp, fold] = await Promise.all([engineImport("mark-kind.mjs"), engineImport("spark.mjs").catch(() => null), engineImport("marks-fold.mjs").catch(() => ({}))]);
+    const [mk, sp, fold] = await Promise.all([engineImport("mark-kind.mjs"), engineImport("spark.mjs").catch(() => null), engineImport("marks-fold.mjs").catch((e) => { if (isWorldPinStop(e)) throw e; return {}; })]);
     return typeof mk.isSparkIn === "function" ? { mk, sp, fold } : null;
-  } catch { return null; }
+  } catch (e) { if (isWorldPinStop(e)) throw e; return null; }   // POS-1078: a pin stop stops, it is never "no spark class here"
 }
 /**
  * ONE ROOM'S PLACE, THE WORLD'S ONE RULE (POS-1035; WLD-173-v1, tools/spark.mjs § roomsPlace): `[bounds]` of exactly one room →
@@ -4456,7 +4466,8 @@ export async function witnessStampAt(handle, here, known = null) {
 
 /** The clone's own dials, read at the engine ref rather than out of whatever branch the tree is parked on. */
 async function foldConstants() {
-  try { return await engineImport("marks-fold.mjs"); } catch { return {}; }
+  // POS-1078: a pin stop is thrown, never read as an engine with no dials (which would fold with the defaults)
+  try { return await engineImport("marks-fold.mjs"); } catch (e) { if (isWorldPinStop(e)) throw e; return {}; }
 }
 
 // THE SWEEP'S UNPUBLISH RULE, from the engine at the blessed ref (postmark#3757):
@@ -5044,6 +5055,19 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
 
     const { amend, household, stamps: _st, preview: _pv, ...rest } = clean;
     const declaration = { ...rest, ...(staking ? { stamps: stakeN } : {}), ...(putForward ? { put_forward: true } : {}) };
+    // ── WHAT THIS AMENDMENT WOULD DELETE (POS-1284; Darko 2026-11-30: "Warn") ──
+    // An amendment replaces the whole mark, so an authored field the declaration leaves out is deleted when it
+    // publishes. The door still accepts the change; the preview and the written answer both NAME the fields,
+    // from ONE list computed here, before the fork, against the actual declaration that will be persisted. The
+    // before-record is the authored one (the settled `marks` row and the author's own live claim, with body),
+    // never `priorLive`/`priorCanon`, which are folded rows. Not read is `null`, never an empty list, and it
+    // refuses nothing: this read informs a sentence, it does not guard the write.
+    let lossWords = {};
+    if (amending) {
+      let read = null;
+      try { read = await amendmentBeforeRecord(id, { household: clean.household, actor: clean.by }); } catch { read = null; }
+      lossWords = amendmentLossAnswer(journalLoss({ read, hadSettled: Boolean(priorCanon), hadLive: Boolean(priorLive) }, declaration));
+    }
     // WHERE IT NESTS, asked ONCE, for the preview and the write alike (POS-413).
     // The write used to echo `parent_id`, which a sited or parcel mark never
     // carries, so wildcat's previewed parcel answered "the Gloaming" and the same
@@ -5077,7 +5101,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         at: clean.at ?? null, extent: clean.extent ?? null,
         dir: landing ? String(landing).replace(/^WORLD[/]marks[/]/, "").replace(/[/]mark[.]md$/, "") : null,
         branch: draftBranch(household), put_forward: putForward,
-        ...(amending ? { amended: true, moved: false, _verdict: verdict } : {}),
+        ...(amending ? { amended: true, moved: false, _verdict: verdict, ...lossWords } : {}),
         ...(carries ? { carries } : {}),
         _ground_min: groundMin,
         _ground_own: groundOwn,
@@ -5181,7 +5205,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         // than from a second question to a second door. Underscored and deleted
         // rather than published, because a hotfix is no place to add a word to
         // the door's grammar.
-        _verdict: verdict } : {}),
+        _verdict: verdict, ...lossWords } : {}),
       // INTERNAL the same way: the ground's minimum this act was ruled on, so
       // the publish note says what the act did (POS-406, § disclosePublishing).
       _ground_min: groundMin,

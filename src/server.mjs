@@ -104,6 +104,7 @@ import { heardDoor } from "./arrival-heard.mjs"; // POS-292: how arrivals heard,
 import { freshFor } from "./paper-fresh.mjs"; // POS-271: the pending paper rows, read before a composed read
 import { installRejectionGuard } from "./rejection-guard.mjs";
 import { PIN_STOP_HINT, isPinStop } from "./town-tool.mjs"; // POS-994: a pin stop is a named 503
+import { WORLD_PIN_DEFECT, WORLD_PIN_STOP_HINT, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: and so is the World's
 
 // POS-709: a promise nobody awaited is logged loudly and the office keeps
 // serving; before this, Node's default exit took every resident's door down.
@@ -674,6 +675,10 @@ async function fromTownIndex(res, fn, onNull = null, onError = null, then = null
 // when the store cannot be reached. The pending paper rows are read first
 // (paper-fresh.mjs § freshFor): the town log is a paper, and the composed read
 // is synchronous.
+function missingResident(res, who) {
+  return bounce(res, 404, `no resident "${who}"`, "handles are lowercase-hyphenated, as in WHITE_PAGES/");
+}
+
 async function residentCard(who, key, { registry = null } = {}) {
   const fresh = await freshFor(who, { odb, clone: TOWN_CLONE, asOf: AS_OF });
   const got = await townIndexStore.storeAnswer(async (c) => withLastActiveOn(c, "card", await townIndexStore.resident(c, who, fresh)));
@@ -781,7 +786,9 @@ const bounce = (res, code, defect, hint, field, cause) => {
 // hint the office's own words, what differs in the log.
 const bounceFault = (res, defect, e, code = 500) => isPinStop(e)
   ? bounce(res, 503, "town-pin-mismatch", PIN_STOP_HINT, undefined, e)
-  : bounce(res, code, defect, FAULT_LOGGED, undefined, e ?? "(no error)");
+  : isWorldPinStop(e)   // POS-1078: the World's twin, in the office's own words; what differs is logged
+    ? bounce(res, 503, WORLD_PIN_DEFECT, WORLD_PIN_STOP_HINT, undefined, e)
+    : bounce(res, code, defect, FAULT_LOGGED, undefined, e ?? "(no error)");
 
 // ── THE CONTRACT AT THE PLAIN API (POS-70 box 1) ─────────────────────────────
 //
@@ -2034,7 +2041,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         return residentCard(who, key).then((got) => {
           if (got.refused) return bounce(res, 503, got.refused.defect, got.refused.hint);
           if (got.asOf) res.setHeader("x-postmark-town-index-as-of", got.asOf);
-          if (!got.card) return bounce(res, 404, `no resident "${who}"`, "handles are lowercase-hyphenated, as in WHITE_PAGES/");
+          if (!got.card) return missingResident(res, who);
           return j(res, 200, got.card);
         }).catch((e) => bounceFault(res, "the office tripped", e));
       }
@@ -2043,10 +2050,17 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // and Iris's list: consented households' residents with no sheet yet.
       if ((m = /^\/residents\/([a-z0-9-]+)\/sheet$/.exec(path)) || path === "/likeness") {
         const sheetFor = m?.[1];
-        return import("./depictions.mjs")
-          .then((d) => (sheetFor ? d.sheetRead({ handle: sheetFor }) : d.missingSheets()))
-          .then((body) => j(res, 200, body))
-          .catch((e) => (e?.code && e?.defect ? bounce(res, e.code, e.defect, e.hint) : bounceFault(res, "the office tripped", e)));
+        return (async () => {
+          if (sheetFor) {
+            const got = await townIndexStore.storeAnswer((c) => townIndexStore.residentExists(c, sheetFor));
+            if (got.refused) return bounce(res, 503, got.refused.defect, got.refused.hint);
+            if (got.asOf == null) return bounce(res, 503, "the town index has not been ingested yet", "try again after the town index has caught up");
+            if (!got.out) return missingResident(res, sheetFor);
+          }
+          const d = await import("./depictions.mjs");
+          const body = sheetFor ? await d.sheetRead({ handle: sheetFor }) : await d.missingSheets();
+          return j(res, 200, body);
+        })().catch((e) => (e?.code && e?.defect ? bounce(res, e.code, e.defect, e.hint) : bounceFault(res, "the office tripped", e)));
       }
 
       // THE ROLE GATE'S ONE WORKING EXAMPLE, AND IT IS A DEMONSTRATION RATHER
