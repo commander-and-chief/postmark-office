@@ -59,3 +59,16 @@ test("the cards: the compact line names withdraw as one of rsvp's fields", () =>
   assert.ok(HOUSEHOLD_LINES.rsvp.fields.includes("withdraw?"), JSON.stringify(HOUSEHOLD_LINES.rsvp));
   assert.match(HOUSEHOLD_LINES.rsvp.says, /take it off/);
 });
+
+test("the door: the names an agent may reach for (withdraw-rsvp, the record's own) are pointed at rsvp's withdraw: true, not told the act list", async () => {
+  const { householdApex } = await import("../src/household-apex.mjs");
+  const K = { household: "errant", handles: new Set(["errant"]) };
+  for (const name of ["withdraw-rsvp", "unrsvp", "un-rsvp", "cancel-rsvp"]) {
+    const r = await householdApex({ do: name, args: { event: "wright/the-reading" } }, K, {});
+    assert.equal(r.code, 422, name);
+    assert.match(r.defect, /an RSVP is taken back by rsvp itself/, name);
+    assert.match(r.hint, /do: "rsvp", args: \{ event: "<host>\/<slug>", withdraw: true \}/, name);
+  }
+  const other = await householdApex({ do: "unsend", args: {} }, K, {});
+  assert.match(other.defect, /^"unsend" is not a household act$/, "every other unknown name still gets the act list");
+});

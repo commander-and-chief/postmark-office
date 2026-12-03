@@ -58,6 +58,7 @@ import { caughtBounce, faultLogged, isHttpStatus } from "./fault-words.mjs"; // 
 import { freshFor } from "./paper-fresh.mjs"; // POS-271: the pending paper rows, read before a composed read
 import { explainAnswer, explainPath } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table
 import { bundleSpan, actSpan } from "./read-timing.mjs"; // POS-1064/b: the bare glance's composition, timed (measurement only)
+import { RSVP_WITHDRAW_HINT } from "./events.mjs"; // postmark#5191: an RSVP taken back is rsvp's withdraw: true
 
 const PUBLIC_BASE = (process.env.PUBLIC_BASE ?? "https://postmark.town/api").replace(/\/+$/, "");
 
@@ -468,6 +469,8 @@ export const APEX_ONLY_FIELDS = {
 const STANDPOINT_HANDLE_ACTS = new Set(["address", "address-fields", "home", "profile", "window"]);
 
 export const HOUSEHOLD_DISPATCHABLE = Object.freeze(Object.keys(ACTS));
+/** The names an agent may reach for to take an RSVP back; none is an act, and each is pointed at rsvp's withdraw: true (postmark#5191). */
+export const RSVP_TAKE_BACK_NAMES = Object.freeze(new Set(["withdraw-rsvp", "unrsvp", "un-rsvp", "cancel-rsvp", "rsvp-withdraw"]));
 
 // ── the reads, as a TABLE ────────────────────────────────────────────────────
 //
@@ -2339,6 +2342,10 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
 
   // ── the act ───────────────────────────────────────────────────────────────
   const act = String(args.do).trim();
+  // TAKING AN RSVP BACK (postmark#5191) is rsvp's own `withdraw: true`, not an act of its own. The record names the act row
+  // `withdraw-rsvp`, so an agent reading a house's day may reach for that name, or for the obvious ones: each is pointed at the call.
+  if (RSVP_TAKE_BACK_NAMES.has(act))
+    return bounce(422, `"${act}" is not a household act: an RSVP is taken back by rsvp itself`, RSVP_WITHDRAW_HINT, { act_cards: ["rsvp"] });
   const spec = actSpecOf(act) ?? (await operatorAct(act, key, { rdb: ctx?.rdb ?? null }));
   if (!spec) {
     return bounce(422, `"${act}" is not a household act`, `the acts: ${HOUSEHOLD_DISPATCHABLE.join(", ")} — the bare call carries each one's card`);

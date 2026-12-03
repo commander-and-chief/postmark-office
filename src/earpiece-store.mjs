@@ -171,7 +171,7 @@ export async function earpieceAtOffice(fields, key, { env = process.env } = {}) 
     const household = await officeRead((c) => householdKeyFor(c, handle), { env });
     return await officeWrite(async (c) => {
       const { rows: rs } = await c.query("SELECT harness, budget FROM event_rsvps WHERE event = $1 AND handle = $2", [event, handle]);
-      if (!rs.length) throw refuse(404, `${handle} has not RSVPed to "${event}"`, 'household { do: "rsvp", args: { event } } — and town { read: "calendar" } names the events');
+      if (!rs.length) throw refuse(404, `${handle} is not on the guest list of "${event}"`, 'household { do: "rsvp", args: { event } } — and town { read: "calendar" } names the events');
       const wakes = await wakesOf(c, event, handle);
       const budget = Number(rs[0].budget);
       const used = wakes.filter((w) => w.kind !== KIND_ANNOUNCEMENT && CHARGED.includes(w.status)).length;
