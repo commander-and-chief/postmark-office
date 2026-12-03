@@ -25,7 +25,7 @@
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createPrivateKey, generateKeyPairSync, sign as edSign } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -45,7 +45,7 @@ import { loadRegistry, loadRegistryRows } from "../src/registry-store.mjs";
 import { renderPublicRegistry } from "../src/registry-rows.mjs";
 import { houseForAccount } from "../src/residency.mjs";
 import { LANDED } from "../world2/tools/migrations-landed.mjs";
-import { UAT_FENCE, dryRun, applyDetach, fenceRefusal, hostRefusal, parseArgs, main, ledgerCheck, registriesFor } from "../tools/uat-detach-household.mjs";
+import { UAT_FENCE, dryRun, applyDetach, fenceRefusal, hostRefusal, parseArgs, main, ledgerCheck, registriesFor, withTownLock, townView } from "../tools/uat-detach-household.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { pinTown, stageTownTools } from "./helpers/pinned-town.mjs";
 import { NO_TOWN, townClone, townModuleUrl } from "./fixture-paths.mjs";
@@ -175,14 +175,17 @@ const storeRows = async () => ({
   berths: (await oq("SELECT slug, token_hash IS NOT NULL AS live FROM oauth_berths ORDER BY slug")).rows,
   overlay: (await oq("SELECT household, gh_id::text AS gh_id, gh_login, handles FROM uat_live_attachments ORDER BY household, gh_id")).rows,
 });
-// The ledger check is section L's: the store-level tests here hand the act a check that has nothing to say.
-const NO_LEDGER = async () => ({ ok: true, lines: 0, before: 0, new: [] });
+// The ledger check and the town lock are section L's: the store-level tests here hand the act a check that has nothing to
+// say, a town fixed at one commit, and an exclusion that holds nothing (L holds the real flock over a real clone).
+const FIXTURE_TOWN = "f1x7000000000000000000000000000000000000";
+const NO_LEDGER = async () => ({ ok: true, red: false, lines: 0, owed: 0, new: [], town: FIXTURE_TOWN });
+const BOUND = { exclusive: (fn) => fn(), townNow: async () => ({ sha: FIXTURE_TOWN, clean: true }) };
 const NOTE = "a test, POS-1330";
-async function detach(household, { accounts = null, check = NO_LEDGER } = {}) {
+async function detach(household, { accounts = null, check = NO_LEDGER, bound = BOUND } = {}) {
   const c = await office();
   const dry = await dryRun(c, { household, accounts, check });
   if (dry.status !== "dry-run") return dry;
-  return applyDetach(c, { household, accounts, confirm: dry.receipt.digest, note: NOTE, check });
+  return applyDetach(c, { household, accounts, confirm: dry.receipt.digest, note: NOTE, check, ...bound });
 }
 
 // ── O · the overlay ──────────────────────────────────────────────────────────
@@ -309,7 +312,7 @@ test("I1 · a second run is 'already detached' and writes nothing; the overlay k
   const once = await storeRows();
   const c = await office();
   assert.equal((await dryRun(c, { household: "hedge-lane", check: NO_LEDGER })).status, "already");
-  const again = await applyDetach(c, { household: "hedge-lane", confirm: "0000000000000000", note: NOTE, check: NO_LEDGER });
+  const again = await applyDetach(c, { household: "hedge-lane", confirm: "0000000000000000", note: NOTE, check: NO_LEDGER, ...BOUND });
   assert.equal(again.status, "already");
   assert.deepEqual(again.already, [TESS]);
   assert.deepEqual(await storeRows(), once);
@@ -386,9 +389,9 @@ test("R5 · an apply without the dry run's digest or a note writes nothing", asy
   await world();
   const before = await storeRows();
   const c = await office();
-  assert.match((await applyDetach(c, { household: "hedge-lane", note: NOTE, check: NO_LEDGER })).reason, /quotes the dry run's digest/);
-  assert.match((await applyDetach(c, { household: "hedge-lane", confirm: "x", check: NO_LEDGER })).reason, /says who ran it/);
-  assert.match((await applyDetach(c, { household: "hedge-lane", confirm: "0123456789abcdef", note: NOTE, check: NO_LEDGER })).reason, /moved since the dry run/);
+  assert.match((await applyDetach(c, { household: "hedge-lane", note: NOTE, check: NO_LEDGER, ...BOUND })).reason, /quotes the dry run's digest/);
+  assert.match((await applyDetach(c, { household: "hedge-lane", confirm: "x", check: NO_LEDGER, ...BOUND })).reason, /says who ran it/);
+  assert.match((await applyDetach(c, { household: "hedge-lane", confirm: "0123456789abcdef", note: NOTE, check: NO_LEDGER, ...BOUND })).reason, /moved since the dry run/);
   assert.deepEqual(await storeRows(), before);
 });
 
@@ -400,7 +403,7 @@ test("C1 · THE STORE MOVED SINCE THE DRY RUN (a resident joined the house): the
   const dry = await dryRun(c, { household: "hedge-lane", check: NO_LEDGER });
   await oq("UPDATE households SET residents = residents || '{tess-late}' WHERE slug = 'hedge-lane'");
   const before = await storeRows();
-  const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER });
+  const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER, ...BOUND });
   assert.equal(r.status, "refused");
   assert.match(r.reason, /moved since the dry run/);
   assert.deepEqual(await storeRows(), before);
@@ -417,10 +420,39 @@ test("C1b · THE STORE MOVES WHILE THE LEDGER IS CHECKED (a join lands between t
     moved = await storeRows();
     return NO_LEDGER();
   };
-  const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: racing });
+  const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: racing, ...BOUND });
   assert.equal(r.status, "refused", JSON.stringify(r));
   assert.match(r.reason, /moved under the lock/, "the dry run's digest matched; the locked re-read is what caught it");
   assert.deepEqual(await storeRows(), moved, "nothing but the racing writer's own change");
+});
+
+test("C1c · THE REGISTRY THE LEDGER WAS CHECKED WITH MOVES (another house's row, outside this plan's digest): the lock's re-read refuses", async () => {
+  await world();
+  const c = await office();
+  const dry = await dryRun(c, { household: "hedge-lane", check: NO_LEDGER });
+  let moved = null;
+  const racing = async () => {
+    await oq("UPDATE households SET name = 'The Quay, Renamed' WHERE slug = 'the-quay'");
+    moved = await storeRows();
+    return NO_LEDGER();
+  };
+  const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: racing, ...BOUND });
+  assert.equal(r.status, "refused", JSON.stringify(r));
+  assert.match(r.reason, /the registry the ledger was checked with moved/, "this house's digest still matched: the verifier's whole input is what moved");
+  assert.deepEqual(await storeRows(), moved, "nothing but the racing writer's own change");
+});
+
+test("R6 · AN APPLY WITH NO TOWN WRITER EXCLUSION BOUND writes nothing: there is no road that skips the lock", async () => {
+  await world();
+  const before = await storeRows();
+  const c = await office();
+  const dry = await dryRun(c, { household: "hedge-lane", check: NO_LEDGER });
+  for (const half of [{}, { exclusive: BOUND.exclusive }, { townNow: BOUND.townNow }]) {
+    const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER, ...half });
+    assert.equal(r.status, "refused");
+    assert.match(r.reason, /no town writer exclusion is bound/);
+  }
+  assert.deepEqual(await storeRows(), before);
 });
 
 test("C2 · A WRITER HOLDS THE CREDENTIAL TABLES (a sign-in mid-mint): busy, nothing changed; once it commits, its token is retired too", async () => {
@@ -432,12 +464,12 @@ test("C2 · A WRITER HOLDS THE CREDENTIAL TABLES (a sign-in mid-mint): busy, not
   await writer.query("INSERT INTO oauth_tokens (token_hash, kind, gh_id, gh_login, client_id, expires, created) VALUES ($1, 'access', $2, $3, 'c', $4, $5)",
     [sha256("invented-late-sign-in"), TESS.id, TESS.login, now() + 3600, now()]);
   const before = await storeRows();
-  const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER });
+  const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER, ...BOUND });
   assert.equal(r.status, "busy", JSON.stringify(r));
   assert.match(r.reason, /Nothing changed/);
   assert.deepEqual(await storeRows(), before, "the act waited at its lock and wrote nothing");
   await writer.query("COMMIT");
-  const again = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER });
+  const again = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER, ...BOUND });
   assert.equal(again.status, "detached");
   assert.equal(await oauthLookup(P, null, null, "invented-late-sign-in"), null, "the token minted while it waited is retired with the rest");
 });
@@ -450,7 +482,7 @@ test("C3 · A FAILURE MID-WRITE ROLLS BACK EVERYTHING: the account, the keys and
   try {
     const c = await office();
     const dry = await dryRun(c, { household: "hedge-lane", check: NO_LEDGER });
-    await assert.rejects(applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER }), /pos1330 planted failure/);
+    await assert.rejects(applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER, ...BOUND }), /pos1330 planted failure/);
   } finally {
     await oq("DROP TRIGGER pos1330_refuse ON uat_live_attachments");
     await oq("DROP FUNCTION pos1330_refuse()");
@@ -471,7 +503,7 @@ test("F1 · INSIDE THE TRANSACTION: the server is asked which database and role 
   // the right role, and the fence names a database this is not: the tool's real fence on any other store reads the same
   const c = await office();
   assert.match(String(await fenceRefusal(c, { database: "world2_elsewhere", role: "office_api" })), /connected database is world2_uat, not world2_elsewhere/);
-  const r = await applyDetach(c, { household: "hedge-lane", confirm: "x", note: NOTE, fence: { database: "world2_elsewhere", role: "office_api" }, check: NO_LEDGER });
+  const r = await applyDetach(c, { household: "hedge-lane", confirm: "x", note: NOTE, fence: { database: "world2_elsewhere", role: "office_api" }, check: NO_LEDGER, ...BOUND });
   assert.equal(r.status, "fenced");
   assert.equal(await fenceRefusal(c), null, "control: the real fence passes on world2_uat as office_api");
   assert.deepEqual(await storeRows(), before);
@@ -563,7 +595,7 @@ const address = (dir, h, gh) => {
 };
 
 /** The town, its ledger signed: rules, the genesis mail's mints, and tess's welcome under `welcomeKey`. */
-async function ledgerTown({ welcomeKey = `gh:${TESS.id}` } = {}) {
+async function ledgerTown({ welcomeKey = `gh:${TESS.id}`, earlier = [] } = {}) {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pem = privateKey.export({ type: "pkcs8", format: "pem" });
   const dir = tempDir("pm-uat-detach-town-");
@@ -575,7 +607,7 @@ async function ledgerTown({ welcomeKey = `gh:${TESS.id}` } = {}) {
   writeFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), `# the ledger\n\n${rules.join("\n")}\n`);
   const { laws, revisions } = ENGINE.parseLaws(ENGINE.parseStampLedger(rules.join("\n") + "\n"));
   const mints = ENGINE.deriveMints(ENGINE.parseDeliveries(dir), ENGINE.householdKeys(dir), { laws, revisions }).map(ENGINE.mintLine);
-  const lines = [...rules, ...mints, ENGINE.welcomeLine({ date: "2026-08-10", handle: "tess", household: welcomeKey })];
+  const lines = [...rules, ...mints, ...earlier.map(ENGINE.welcomeLine), ENGINE.welcomeLine({ date: "2026-08-10", handle: "tess", household: welcomeKey })];
   const seals = ENGINE.sealChain(lines);
   const key = createPrivateKey(pem);
   writeFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"),
@@ -583,9 +615,10 @@ async function ledgerTown({ welcomeKey = `gh:${TESS.id}` } = {}) {
   writeFileSync(join(dir, "tools", "stamp-pubkey.pem"), publicKey.export({ type: "spki", format: "pem" }));
   const keyFile = join(tempDir("pm-uat-detach-pen-"), "stamp-key.pem");
   writeFileSync(keyFile, pem);
+  stageTownTools(dir, TOWN); // before git init: the engine is committed with the town, as UAT's town carries it
   git(dir, "init", "-q"); git(dir, "config", "core.autocrlf", "false"); git(dir, "add", "-A"); git(dir, "commit", "-qm", "seed");
-  const pins = pinTown(stageTownTools(dir, TOWN));
-  return { dir, keyFile, pins };
+  const pins = pinTown(dir);
+  return { dir, keyFile, pins, lock: join(tempDir("pm-uat-detach-lock-"), "town.lock") };
 }
 
 /** The tick's arrival check over the town, with the store's registry handed over as office-keep.sh hands it. */
@@ -604,6 +637,13 @@ const withPins = async (t, fn) => {
   try { return await fn(); } finally { if (was === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = was; }
 };
 const realCheck = (t) => (rows, plan) => withPins(t, () => ledgerCheck(t.dir, registriesFor(rows, plan)));
+/** The real exclusion over the fixture town: a flock on a town.lock of its own, and the clone's own view under it. */
+const realBound = (t, { waitS = 30, inside = null } = {}) => ({
+  exclusive: (fn) => withTownLock(t.lock, async () => { const r = await fn(); if (inside) await inside(r); return r; }, { waitS }),
+  townNow: async () => townView(t.dir),
+});
+/** Can another town writer take the lock right now? (flock -n: never waits) */
+const lockFree = (t) => spawnSync("/usr/bin/flock", ["-n", t.lock, "true"]).status === 0;
 const withEnv = async (vars, fn) => {
   const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
   Object.assign(process.env, vars);
@@ -617,9 +657,10 @@ test("L1 · THE FALSIFIER: detach, the tick reads green with the line count unch
   assert.equal(v0.code, 0, `the fixture is green before anything (a canonical fixture): ${v0.out}`);
   assert.match(ledgerLines(t.dir).join("\n"), /for: welcome:gh:5101 · by: the-town/, "tess's house holds its welcome under the key CORE-210's red line named");
 
-  const r = await detach("hedge-lane", { check: realCheck(t) });
+  const r = await detach("hedge-lane", { check: realCheck(t), bound: realBound(t) });
   assert.equal(r.status, "detached", JSON.stringify(r));
-  assert.deepEqual(r.receipt.ledger, { ok: true, lines: v0.lines, before: 0, new: [] }, "the detach asked the ledger first: green, nothing added");
+  assert.deepEqual(r.receipt.ledger, { ok: true, red: false, lines: v0.lines, owed: 0, new: [], town: git(t.dir, "rev-parse", "HEAD") },
+    "the detach asked the ledger first, at the town's own commit: green, nothing added");
   await printRegistry(t.dir); git(t.dir, "commit", "-qam", "the drain after the detach");
   const v1 = await tickVerify(t);
   assert.equal(v1.code, 0, `AFTER THE DETACH THE TICK READS GREEN: ${v1.out}`);
@@ -691,4 +732,88 @@ test("L3 · A WELCOME SPELLED TWO WAYS (hh:<slug> against the pin's gh:<id>) hol
   const v = await tickVerify(t);
   assert.equal(v.code, 1, v.out);
   assert.match(v.out, /LAWFUL fails — welcome names household "hh:hedge-lane" but "tess" is gh:5101/);
+});
+
+// ── the review of 9eb75ed5: a red baseline, and the inputs bound through the commit ─────────────────────────────────
+
+test("L4 · A RED LEDGER REFUSES EVERY DETACH: an earlier red line would hide the later two-spelling welcome this detach breaks", { skip: SKIP_L }, async () => {
+  await world();
+  // ann's welcome names a key her house never had (an earlier red line), and tess's later welcome is L3's: lawful only
+  // through hedge-lane's account. The verifier stops at ann's line, so tess's is judged in no run.
+  const t = await ledgerTown({ welcomeKey: "hh:hedge-lane", earlier: [{ date: "2026-08-09", handle: "ann", household: "gh:9999" }] });
+  const v0 = await tickVerify(t);
+  assert.equal(v0.code, 1, "the fixture is red before anything (or this test proves nothing)");
+  assert.match(v0.out, /LAWFUL fails — welcome names household "gh:9999" but "ann" is gh:5201/);
+  assert.doesNotMatch(v0.out, /"tess"/, "and the red line hides tess's: the verifier stopped before it");
+  const before = await storeRows();
+  const r = await dryRun(await office(), { household: "hedge-lane", check: realCheck(t) });
+  assert.equal(r.status, "refused", JSON.stringify(r));
+  assert.match(r.reason, /UAT's stamp ledger is red before this detach \(line \d+: LAWFUL fails — welcome names household "gh:9999" but "ann" is gh:5201/);
+  assert.match(r.reason, /Jetto's trusted restoration/);
+  assert.equal(r.receipt.ledger.red, true);
+  const c = await office();
+  const applied = await applyDetach(c, { household: "hedge-lane", confirm: "0000000000000000", note: NOTE, check: realCheck(t), ...realBound(t) });
+  assert.equal(applied.status, "refused", "the apply refuses on the same baseline, before its lock");
+  assert.deepEqual(await storeRows(), before, "the account, every credential and the overlay are untouched");
+});
+
+test("L5 · THE TOWN MOVES BETWEEN THE CHECK AND THE LOCK (a keeper lands, or a write is left uncommitted): refused, nothing written; then re-prepared, it lands", { skip: SKIP_L }, async () => {
+  await world();
+  const t = await ledgerTown();
+  const c = await office();
+  const dry = await dryRun(c, { household: "hedge-lane", check: realCheck(t) });
+  assert.equal(dry.status, "dry-run", JSON.stringify(dry));
+  const before = await storeRows();
+  // an invented keeper: its landing commits after the ledger was checked and before the detach's lock
+  const landing = async (rows, plan) => {
+    const r = await realCheck(t)(rows, plan);
+    appendFileSync(join(t.dir, "WHITE_PAGES", "mail-ledger.md"), "- 2026-12-04 · opal-2026-12-04-to-bo · opal → bo\n");
+    git(t.dir, "commit", "-qam", "a keeper's landing, after the check");
+    return r;
+  };
+  const moved = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: landing, ...realBound(t) });
+  assert.equal(moved.status, "refused", JSON.stringify(moved));
+  assert.match(moved.reason, /the town moved since its ledger was checked/);
+  assert.deepEqual(await storeRows(), before, "nothing written");
+  // a writer that changed a tracked file and has not committed: the view is not a commit the check could have judged
+  const dirtying = async (rows, plan) => {
+    const r = await realCheck(t)(rows, plan);
+    appendFileSync(join(t.dir, "WHITE_PAGES", "mail-ledger.md"), "- 2026-12-04 · bo-2026-12-04-to-opal · bo → opal\n");
+    return r;
+  };
+  const dirty = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: dirtying, ...realBound(t) });
+  assert.match(dirty.reason ?? "", /with changes nobody committed/, JSON.stringify(dirty));
+  assert.deepEqual(await storeRows(), before);
+  git(t.dir, "commit", "-qam", "the writer finishes");
+  // re-prepared on the town as it now is, it lands
+  const again = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: realCheck(t), ...realBound(t) });
+  assert.equal(again.status, "detached", JSON.stringify(again));
+  assert.equal(again.receipt.ledger.town, git(t.dir, "rev-parse", "HEAD"), "judged at the commit it landed on");
+});
+
+test("L6 · THE TOWN'S WRITERS ARE HELD OFF THROUGH THE COMMIT, and a writer already holding the lock makes the detach wait, then refuse", { skip: SKIP_L }, async () => {
+  await world();
+  const t = await ledgerTown();
+  const c = await office();
+  // a writer holding town.lock: the detach waits its 1 s, answers busy, and writes nothing
+  const holder = spawn("/usr/bin/flock", [t.lock, "-c", "echo held; exec cat >/dev/null"], { stdio: ["pipe", "pipe", "ignore"] });
+  await new Promise((res) => holder.stdout.on("data", (d) => { if (String(d).includes("held")) res(); }));
+  const before = await storeRows();
+  const dry = await dryRun(c, { household: "hedge-lane", check: realCheck(t) });
+  const busy = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: realCheck(t), ...realBound(t, { waitS: 1 }) });
+  assert.equal(busy.status, "busy", JSON.stringify(busy));
+  assert.match(busy.reason, /was not free within 1 s: a town writer held it\. Nothing changed/);
+  assert.deepEqual(await storeRows(), before);
+  holder.stdin.end();
+  await new Promise((res) => holder.on("exit", res));
+  // held through the commit: inside the lock, after the COMMIT, no writer can take it, and the detach is already visible
+  const seen = {};
+  const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: realCheck(t),
+    ...realBound(t, { inside: async () => {
+      seen.free = lockFree(t);
+      seen.overlay = (await oq("SELECT count(*)::int AS n FROM uat_live_attachments")).rows[0].n;
+    } }) });
+  assert.equal(r.status, "detached", JSON.stringify(r));
+  assert.deepEqual(seen, { free: false, overlay: 1 }, "the COMMIT landed while the town lock was still held, and no other writer could take it");
+  assert.equal(lockFree(t), true, "released once the apply returned");
 });

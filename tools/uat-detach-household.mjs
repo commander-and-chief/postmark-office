@@ -38,9 +38,18 @@
 // Taking an account out of `accounts` is not invisible to the verifier: the town folds `gh:<id>` into the house that
 // lists the account (stamp-mint.mjs § houseCanonOf), with no date, and a welcome whose line and recipient spell one house
 // two ways (`gh:<id>` against `hh:<slug>`) is lawful only through that fold. So every dry run and apply runs the office's
-// pinned verifier over UAT's town clone three times, with the store's registry as the tick hands it over: as it is, with
-// the accounts removed, and with them removed and joined again by a later house. A problem the second or third run finds
-// that the first did not refuses the detach, naming the line. A ledger already red stays red; this never makes it redder.
+// pinned verifier over one exact commit of UAT's town clone three times, with the store's registry as the tick hands it
+// over: as it is, with the accounts removed, and with them removed and joined again by a later house. A problem the second
+// or third run finds that the first did not refuses the detach, naming the line.
+//
+// THE FIRST RUN MUST BE GREEN (apart from the tick's own "owed" sentences). The verifier stops at its first red line, so on
+// a red ledger no later line is judged in any run, and a problem the detach would add there could not be seen. A red
+// ledger therefore refuses every detach until Jetto's trusted restoration has made it green (deploy/uat/README.md).
+//
+// THE APPLY LANDS ONLY ON WHAT WAS CHECKED. The check runs off the town lock (a whole-ledger verify never holds it,
+// POS-1166). The write then takes the town lock, the one every town writer takes, and holds it through its COMMIT; under it,
+// the town clone must still be at the commit the verifier judged, with a clean tracked view, and the store's registry must
+// still be the one the verifier was handed. Anything that moved refuses, and nothing is written.
 //
 // ── THE FENCE: NONE OF IT IS A SWITCH ───────────────────────────────────────
 //
@@ -57,15 +66,18 @@
 //       2 fenced or a bad call (nothing connected, or nothing written); 4 the COMMIT's answer never came (the store may
 //       or may not hold the detach: run the dry run to see).
 
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { hostname, userInfo } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { UAT_MARKER } from "../src/uat-live-attachments.mjs";
 import { RETIRED_KIND } from "../src/static-keys.mjs";
 import { registryRowsVia } from "../src/registry-store.mjs";
 import { registryFromRows } from "../src/registry-rows.mjs";
+import { townLockPath } from "../src/town-lock.mjs";
+import { owedOnly } from "./stamp-verify-owed.mjs";
 
 // ── THE FIXED TARGET ─────────────────────────────────────────────────────────
 
@@ -81,7 +93,7 @@ export const UAT_USER = "uat";
 export const PROD_HOSTNAME = /^ip-172-31-39-65/;
 /** Anything in the environment that could name another target, or another town engine for the ledger check. */
 export const TARGET_ENV = Object.freeze(["PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGSERVICE", "PGSERVICEFILE",
-  "PGOPTIONS", "PGPASSFILE", "PGTARGETSESSIONATTRS", "WORLD2_PG_URL", "DATABASE_URL", "TOWN_PINS_DIR"]);
+  "PGOPTIONS", "PGPASSFILE", "PGTARGETSESSIONATTRS", "WORLD2_PG_URL", "DATABASE_URL", "TOWN_PINS_DIR", "TOWN_LOCK"]);
 
 export const LOCK_TIMEOUT_MS = 2000;
 export const STATEMENT_TIMEOUT_MS = 5000;
@@ -257,24 +269,94 @@ export function registriesFor(rows, plan) {
  * `{ ok, lines, before: n, new: [problems the detach would add] }`, or throws when the check cannot run (a pin stop, no
  * pinned key, an unusable UAT trust): a check that could not run is never a pass.
  */
+//
+// ON A GREEN LEDGER ONLY (POS-1330's review at 9eb75ed5, finding 1). The town's verifier stops at its first divergence:
+// once LAWFUL is red at line N, no later line is judged in any of the three runs, so a problem the detach would add after
+// N could not be seen. So the first run must be green, apart from the tick's own "owed" sentences (mints owed, settlement
+// owed: tools/stamp-verify-owed.mjs § owedOnly, which do not stop the lawful fold). A red ledger refuses every detach and
+// points at Jetto's trusted restoration (deploy/uat/README.md § Detaching one household); the verifier's law is unchanged.
+//
+// ONE EXACT COMMIT (finding 2, the keep's own shape, POS-1166). The check reads a scratch checkout of the town clone's
+// HEAD, never the shared clone a writer may be moving, and answers that commit's sha. The apply holds the town lock (the
+// one every town writer takes) from before its transaction to after its COMMIT, and lands only if the shared clone is
+// still at that sha with a clean tracked view and the store's registry is still the one the verifier was handed.
+
+/** `{ sha, clean }`: the shared clone's HEAD and whether its tracked view is unchanged (no index lock taken). */
+export function townView(town) {
+  const git = (...a) => spawnSync("git", ["-C", town, ...a], { encoding: "utf8", timeout: 60_000 });
+  const head = git("rev-parse", "--verify", "HEAD");
+  if (head.status !== 0) throw new Error(`the town clone's HEAD could not be read (${String(head.stderr).trim().slice(0, 120)})`);
+  const st = git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no");
+  if (st.status !== 0) throw new Error("the town clone's status could not be read");
+  return { sha: head.stdout.trim(), clean: st.stdout.trim() === "" };
+}
+
+/** A scratch checkout of exactly `sha` from `town` (objects shared, the clone untouched), and its removal. */
+function snapshotAt(town, sha) {
+  const dir = mkdtempSync(join(tmpdir(), "uat-detach-town-"));
+  const done = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  const git = (...a) => spawnSync("git", a, { encoding: "utf8", timeout: 600_000, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" } });
+  const cloned = git("clone", "--local", "--no-checkout", "--quiet", town, dir);
+  const out = cloned.status === 0 ? git("-C", dir, "checkout", "--quiet", "--detach", sha) : cloned;
+  if (out.status !== 0) { done(); throw new Error(`a snapshot of the town at ${sha.slice(0, 12)} could not be made (${String(out.stderr).trim().slice(0, 160)})`); }
+  return { dir, done };
+}
+
+/** The registry the verifier was handed, as one hash: the apply re-reads it under the lock and must find the same. */
+export const registryHash = (registry) => createHash("sha256").update(JSON.stringify(registry)).digest("hex");
+
+const asProblemLines = (problems) => (problems ?? []).map((p) => `  - ${p}`).join("\n");
+
+/**
+ * The office's pinned verifier over one commit of `town`, three times. Answers `{ ok, red, lines, owed, first, new, town }`:
+ * `red` with `first` when the ledger is red before the detach (a refusal); `new` the problems the detach would add;
+ * `town` the sha judged. Throws when the check cannot run (a pin stop, no pinned key, an unusable UAT trust, no snapshot):
+ * a check that could not run is never a pass.
+ */
 export async function ledgerCheck(town, registries, { env = process.env } = {}) {
-  // through the loader only (src/town-tool.mjs): the clone checked against the office's pins, the pinned copy loaded
-  const { importTownTool, pinnedToolsDir } = await import("../src/town-tool.mjs");
-  const dir = pinnedToolsDir(town, ["stamp-verify.mjs"]);
-  const keyPath = join(dir, "stamp-pubkey.pem");
-  if (!existsSync(keyPath)) throw new Error(`the office's pins carry no public key (${keyPath})`);
-  const pubkeyPem = readFileSync(keyPath, "utf8");
-  let handoff = null;
-  if (env.STAMP_UAT_TRUST) {
-    const { uatHandoff } = await import("../src/stamp-trust.mjs");
-    handoff = uatHandoff({ env, clone: town, base: pubkeyPem });
-  }
-  const { verifyStampLedger } = await importTownTool(town, "stamp-verify.mjs");
-  const run = (registry) => verifyStampLedger(town, { pubkeyPem, registry, ...(handoff ? { handoff } : {}) });
-  const before = run(registries.before), after = run(registries.after), rejoin = run(registries.rejoin);
-  const was = new Set(before.problems ?? []);
-  const added = [...new Set([...(after.problems ?? []), ...(rejoin.problems ?? [])])].filter((p) => !was.has(p));
-  return { ok: added.length === 0, lines: before.lines ?? null, before: (before.problems ?? []).length, new: added };
+  const { sha } = townView(town);
+  const snap = snapshotAt(town, sha);
+  try {
+    // through the loader only (src/town-tool.mjs): the checkout checked against the office's pins, the pinned copy loaded
+    const { importTownTool, pinnedToolsDir } = await import("../src/town-tool.mjs");
+    const dir = pinnedToolsDir(snap.dir, ["stamp-verify.mjs"]);
+    const keyPath = join(dir, "stamp-pubkey.pem");
+    if (!existsSync(keyPath)) throw new Error(`the office's pins carry no public key (${keyPath})`);
+    const pubkeyPem = readFileSync(keyPath, "utf8");
+    let handoff = null;
+    if (env.STAMP_UAT_TRUST) {
+      const { uatHandoff } = await import("../src/stamp-trust.mjs");
+      handoff = uatHandoff({ env, clone: snap.dir, base: pubkeyPem });
+    }
+    const { verifyStampLedger } = await importTownTool(snap.dir, "stamp-verify.mjs");
+    const run = (registry) => verifyStampLedger(snap.dir, { pubkeyPem, registry, ...(handoff ? { handoff } : {}) });
+    const before = run(registries.before);
+    const base = owedOnly(asProblemLines(before.problems));
+    if (base.other.length) return { ok: false, red: true, lines: before.lines ?? null, owed: base.owed.length, first: base.other[0], new: [], town: sha };
+    const after = run(registries.after), rejoin = run(registries.rejoin);
+    const was = new Set(before.problems ?? []);
+    const added = [...new Set([...(after.problems ?? []), ...(rejoin.problems ?? [])])].filter((p) => !was.has(p));
+    return { ok: added.length === 0, red: false, lines: before.lines ?? null, owed: base.owed.length, new: added, town: sha };
+  } finally { snap.done(); }
+}
+
+/**
+ * Hold the town lock (`flock` on town.lock, exclusive: the lock the keep, the ferry and every write door take) for the
+ * whole of `fn`, its COMMIT included. A child `flock` holds it while its `cat` reads our pipe, so a crash of this process
+ * closes the pipe and frees the lock. Refuses, without running `fn`, when the lock is not granted within `waitS`.
+ */
+export async function withTownLock(lockPath, fn, { waitS = 30 } = {}) {
+  if (!existsSync("/usr/bin/flock")) return refuse("there is no /usr/bin/flock here, so the town's writers could not be held off: nothing was written");
+  const child = spawn("/usr/bin/flock", ["-w", String(waitS), lockPath, "-c", "echo held; exec cat >/dev/null"], { stdio: ["pipe", "pipe", "pipe"] });
+  const exited = new Promise((res) => child.on("exit", (code) => res(code)));
+  const granted = await new Promise((res) => {
+    let out = "";
+    child.stdout.on("data", (c) => { out += c; if (out.includes("held")) res(true); });
+    exited.then(() => res(false));
+  });
+  if (!granted) return { status: "busy", reason: `the town lock (${lockPath}) was not free within ${waitS} s: a town writer held it. Nothing changed. Run it again.` };
+  try { return await fn(); }
+  finally { child.stdin.end(); await exited; }
 }
 
 // ── THE ACT ──────────────────────────────────────────────────────────────────
@@ -318,28 +400,43 @@ export async function dryRun(client, { household, accounts = null, fence = UAT_F
     const counts = await credentialCounts(client, plan);
     await client.query("COMMIT");
     const ledger = await check(rows, plan);
+    const bound = { town: ledger.town ?? null, registry: registryHash(registryFromRows(rows)) };
+    if (ledger.red) return refuse(`UAT's stamp ledger is red before this detach (${ledger.first}). The verifier stops at its first red line, so a problem this detach would add further down could not be seen: a detach is judged only on a green ledger. Repairing it is Jetto's trusted restoration (deploy/uat/README.md § Detaching one household); then run this again`, { receipt: receiptOf(plan, { would_retire: counts, ledger }) });
     if (!ledger.ok) return refuse(`the detach would add ${ledger.new.length} problem(s) the ledger does not have now, so the check would trip: ${ledger.new.slice(0, 3).join(" | ")}`, { receipt: receiptOf(plan, { would_retire: counts, ledger }) });
-    return { status: "dry-run", receipt: receiptOf(plan, { would_retire: counts, ledger }) };
+    return { status: "dry-run", receipt: receiptOf(plan, { would_retire: counts, ledger }), bound };
   } finally {
     await client.query("ROLLBACK").catch(() => {});
   }
 }
 
 /**
- * The apply. The plan and the ledger check are made first, outside any write transaction (the verifier reads the whole
- * ledger, and nothing that slow runs under the locks); then ONE transaction fences, locks, makes the plan again from the
- * store as it is, refuses unless its digest is `confirm`, and writes. `check` as in dryRun. `now` is the suite's clock.
+ * The apply. The plan and the ledger check are made first, outside any lock (the verifier reads the whole ledger, and
+ * a whole-ledger verify never runs under the town lock, POS-1166); then, under the town lock (`exclusive`, held through
+ * the COMMIT), it lands only on the inputs it checked: the town clone still at the commit the verifier judged with a clean
+ * tracked view (`townNow`), and in ONE transaction that fences, locks, makes the plan again, refuses unless its digest
+ * is `confirm` and the store's registry is still the one the verifier was handed, and writes. Lock order: the town lock,
+ * then the credential tables, then the household's row. `check` as in dryRun; `now` is the suite's clock. With no
+ * `exclusive` or no `townNow` it refuses: there is no apply without the writers held off.
  */
-export async function applyDetach(client, { household, accounts = null, confirm, note, fence = UAT_FENCE, check, now = () => new Date() }) {
+export async function applyDetach(client, { household, accounts = null, confirm, note, fence = UAT_FENCE, check, exclusive = null, townNow = null, now = () => new Date() }) {
   if (!confirm) return refuse("an apply quotes the dry run's digest (--confirm), so what it writes is what was read");
   if (!note || !String(note).trim()) return refuse("an apply says who ran it and under which issue (--note)");
+  if (typeof exclusive !== "function" || typeof townNow !== "function") return refuse("no town writer exclusion is bound to this apply, so the ledger it checked could move before it commits: nothing was written");
 
   // 1. outside the write: fence, plan, ledger check
   const first = await dryRun(client, { household, accounts, fence, check });
   if (first.status === "already" || first.status === "fenced" || first.status === "refused") return first;
   if (first.receipt.digest !== confirm) return refuse(`the store has moved since the dry run (digest ${first.receipt.digest}, not ${confirm}): run the dry run again`, { receipt: first.receipt });
 
-  // 2. the write
+  // 2. the write, under the town lock through its COMMIT
+  return exclusive(() => landDetach(client, { household, accounts, confirm, note, fence, townNow, now, first }));
+}
+
+/** applyDetach's second half, run under the town lock: the bound inputs re-read, then the one transaction. */
+async function landDetach(client, { household, accounts, confirm, note, fence, townNow, now, first }) {
+  const town = await townNow();
+  if (!first.bound?.town || town.sha !== first.bound.town || !town.clean)
+    return refuse(`the town moved since its ledger was checked (checked ${String(first.bound?.town).slice(0, 12)}, now ${String(town.sha).slice(0, 12)}${town.clean ? "" : " with changes nobody committed"}): nothing was written; run the dry run again`);
   let committing = false;
   try {
     await client.query("BEGIN");
@@ -357,6 +454,10 @@ export async function applyDetach(client, { household, accounts = null, confirm,
     const plan = planDetach(view, { accounts });
     if (plan.status !== "planned") { await client.query("ROLLBACK"); return plan; }
     if (plan.digest !== confirm) { await client.query("ROLLBACK"); return refuse(`the store moved under the lock (digest ${plan.digest}, not ${confirm}): nothing was written; run the dry run again`); }
+    if (registryHash(registryFromRows(await registryRowsVia(client))) !== first.bound?.registry) {
+      await client.query("ROLLBACK");
+      return refuse("the registry the ledger was checked with moved before the lock: nothing was written; run the dry run again");
+    }
 
     const ids = plan.selected.map((s) => s.id);
     const moved = await client.query("UPDATE households SET accounts = $2::jsonb WHERE slug = $1 AND accounts = $3::jsonb",
@@ -445,10 +546,13 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
     const accounts = call.accounts.length ? call.accounts : null;
     const r = call.dry_run
       ? await dryRun(client, { household: call.household, accounts, check })
-      : await applyDetach(client, { household: call.household, accounts, confirm: call.confirm, note: call.note, check });
+      : await applyDetach(client, { household: call.household, accounts, confirm: call.confirm, note: call.note, check,
+        // the town lock every town writer takes (src/town-lock.mjs § townLockPath: /srv/postmark-office/town.lock beside
+        // this release; TOWN_LOCK is refused above, so nothing moves it), and the shared clone's view under it
+        exclusive: (fn) => withTownLock(townLockPath(), fn), townNow: () => townView(call.town) });
     const line = JSON.stringify(r);
     if (call.json) log(line);
-    else if (r.status === "dry-run") log(`dry run: ${call.household} would detach ${r.receipt.accounts.map((a) => `${a.login} (${a.id}): ${a.handles.join(", ") || "no residents"}`).join("; ")}; would retire ${JSON.stringify(r.receipt.would_retire)}; ledger: ${r.receipt.ledger.lines} lines, ${r.receipt.ledger.before} problem(s) now, none added. Apply with --confirm ${r.receipt.digest}`);
+    else if (r.status === "dry-run") log(`dry run: ${call.household} would detach ${r.receipt.accounts.map((a) => `${a.login} (${a.id}): ${a.handles.join(", ") || "no residents"}`).join("; ")}; would retire ${JSON.stringify(r.receipt.would_retire)}; ledger: ${r.receipt.ledger.lines} lines green at ${String(r.receipt.ledger.town).slice(0, 12)} (${r.receipt.ledger.owed} owed sentence(s)), none added. Apply with --confirm ${r.receipt.digest}`);
     else if (r.status === "detached") log(`detached: ${call.household}: ${r.receipt.accounts.map((a) => `${a.login} (${a.id})`).join(", ")}; retired ${JSON.stringify(r.receipt.retired)}. Each tester signs out of UAT and in again, and arrives as a newcomer.`);
     else if (r.status === "already") log(`already detached: ${call.household}: ${r.already.map((a) => `${a.login} (${a.id})`).join(", ")}; nothing changed`);
     else err(`uat-detach-household: ${r.status}: ${r.reason}`);
