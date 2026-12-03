@@ -45,7 +45,8 @@ import { loadRegistry, loadRegistryRows } from "../src/registry-store.mjs";
 import { renderPublicRegistry } from "../src/registry-rows.mjs";
 import { houseForAccount } from "../src/residency.mjs";
 import { LANDED } from "../world2/tools/migrations-landed.mjs";
-import { UAT_FENCE, dryRun, applyDetach, fenceRefusal, hostRefusal, parseArgs, main, ledgerCheck, registriesFor, withTownLock, townView } from "../tools/uat-detach-household.mjs";
+import { UAT_FENCE, dryRun, applyDetach, fenceRefusal, hostRefusal, parseArgs, main, ledgerCheck, registriesFor, withTownLock, townView,
+  keeperState, placeRefusal, UAT_TOWN_CLONE, UAT_TOWN_LOCK, KEEP_UNITS } from "../tools/uat-detach-household.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { pinTown, stageTownTools } from "./helpers/pinned-town.mjs";
 import { NO_TOWN, townClone, townModuleUrl } from "./fixture-paths.mjs";
@@ -179,7 +180,8 @@ const storeRows = async () => ({
 // say, a town fixed at one commit, and an exclusion that holds nothing (L holds the real flock over a real clone).
 const FIXTURE_TOWN = "f1x7000000000000000000000000000000000000";
 const NO_LEDGER = async () => ({ ok: true, red: false, lines: 0, owed: 0, new: [], town: FIXTURE_TOWN });
-const BOUND = { exclusive: (fn) => fn(), townNow: async () => ({ sha: FIXTURE_TOWN, clean: true }) };
+const QUIET = async () => ({ quiet: true, busy: false, why: null }); // no keep tick in flight (section K reads real states)
+const BOUND = { exclusive: (fn) => fn(), townNow: async () => ({ sha: FIXTURE_TOWN, clean: true }), keeper: QUIET };
 const NOTE = "a test, POS-1330";
 async function detach(household, { accounts = null, check = NO_LEDGER, bound = BOUND } = {}) {
   const c = await office();
@@ -447,7 +449,7 @@ test("R6 · AN APPLY WITH NO TOWN WRITER EXCLUSION BOUND writes nothing: there i
   const before = await storeRows();
   const c = await office();
   const dry = await dryRun(c, { household: "hedge-lane", check: NO_LEDGER });
-  for (const half of [{}, { exclusive: BOUND.exclusive }, { townNow: BOUND.townNow }]) {
+  for (const half of [{}, { exclusive: BOUND.exclusive }, { townNow: BOUND.townNow }, { exclusive: BOUND.exclusive, townNow: BOUND.townNow }, { keeper: BOUND.keeper }]) {
     const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER, ...half });
     assert.equal(r.status, "refused");
     assert.match(r.reason, /no town writer exclusion is bound/);
@@ -541,21 +543,94 @@ test("F3 · BEFORE ANY CONNECTION: no marker, prod's hostname, the wrong user, o
   assert.match(String(hostRefusal({}, { ...ok, user: () => "root" })), /running as root/);
   for (const k of ["PGHOST", "PGDATABASE", "PGUSER", "PGPORT", "PGOPTIONS", "PGSERVICE", "WORLD2_PG_URL", "DATABASE_URL", "TOWN_PINS_DIR"])
     assert.match(String(hostRefusal({ [k]: "x" }, ok)), new RegExp(`names ${k}`), `${k} moves nothing; it refuses`);
-  for (const bad of [["--household", "h", "--dry-run", "--town", "/t", "--db", "world2_dev"], ["--household", "h", "--dry-run", "--town", "/t", "--url", "postgres://x"], ["--household", "h", "--dry-run", "--town", "/t", "--force"]])
+  for (const bad of [["--household", "h", "--dry-run", "--db", "world2_dev"], ["--household", "h", "--dry-run", "--url", "postgres://x"], ["--household", "h", "--dry-run", "--force"],
+    ["--household", "h", "--dry-run", "--town", "/elsewhere"], ["--household", "h", "--dry-run", "--lock", "/elsewhere/town.lock"]])
     assert.match(parseArgs(bad).error, /unknown argument/, "no argument names a target, and there is no bypass switch");
   // main: refused before it reads or connects anything
   const err = [];
   const reached = () => { throw new Error("main reached a connection"); };
-  assert.equal(await main(["--household", "hedge-lane", "--dry-run", "--town", ROOT], { env: {}, probe: { ...ok, markerExists: () => false }, connect: reached, err: (s) => err.push(s), log: () => {} }), 2);
+  assert.equal(await main(["--household", "hedge-lane", "--dry-run"], { env: {}, probe: { ...ok, markerExists: () => false }, connect: reached, err: (s) => err.push(s), log: () => {} }), 2);
   assert.match(err.join("\n"), /REFUSED before anything was read: .*marker is missing/);
-  assert.equal(await main(["--household", "hedge-lane", "--dry-run", "--town", ROOT], { env: { PGHOST: "prod.example" }, probe: ok, connect: reached, err: () => {}, log: () => {} }), 2);
+  assert.equal(await main(["--household", "hedge-lane", "--dry-run"], { env: { PGHOST: "prod.example" }, probe: ok, connect: reached, err: () => {}, log: () => {} }), 2);
 });
 
 test("F4 · THE BACKEND CALLED DIRECTLY, as a process, on a box that is not UAT's: exit 2 before anything is read", () => {
-  const r = spawnSync(process.execPath, [TOOL, "--household", "hedge-lane", "--dry-run", "--town", ROOT], { encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 60_000 });
+  const r = spawnSync(process.execPath, [TOOL, "--household", "hedge-lane", "--dry-run"], { encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 60_000 });
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /REFUSED before anything was read: \/etc\/postmark-uat\/marker is missing/);
   assert.ok(!existsSync("/etc/postmark-uat/marker"), "control: this box really has no UAT marker");
+});
+
+// ── K · no keep tick in flight; P · UAT's own clone, lock and code (the delta review of 9a5db814) ─────────────────────
+
+const unitBlock = (id, load, active, sub = "dead") => `Id=${id}\nLoadState=${load}\nActiveState=${active}\nSubState=${sub}\n`;
+const keepText = (scheduled, byHand) => `${unitBlock(KEEP_UNITS[0], ...scheduled)}\n${unitBlock(KEEP_UNITS[1], ...byHand)}`;
+
+test("K1 · the keep units' state: only inactive and failed are quiet; a running oneshot (activating) and every other running state are busy; anything unreadable is unknown", () => {
+  const says = (text) => { const k = keeperState(text); return k.quiet ? "quiet" : k.busy ? "busy" : "unknown"; };
+  const cases = {
+    "both inactive": [keepText(["loaded", "inactive"], ["loaded", "inactive"]), "quiet"],
+    "scheduled failed last run, by-hand inactive": [keepText(["loaded", "failed", "failed"], ["loaded", "inactive"]), "quiet"],
+    "by-hand masked": [keepText(["loaded", "inactive"], ["masked", "inactive"]), "quiet"],
+    "SCHEDULED RUNNING (oneshot: activating)": [keepText(["loaded", "activating", "start"], ["loaded", "inactive"]), "busy"],
+    "BY HAND RUNNING (oneshot: activating)": [keepText(["loaded", "inactive"], ["loaded", "activating", "start"]), "busy"],
+    "active": [keepText(["loaded", "active", "exited"], ["loaded", "inactive"]), "busy"],
+    "deactivating": [keepText(["loaded", "inactive"], ["loaded", "deactivating", "stop-sigterm"]), "busy"],
+    "reloading": [keepText(["loaded", "reloading"], ["loaded", "inactive"]), "busy"],
+    "by-hand not found": [keepText(["loaded", "inactive"], ["not-found", "inactive"]), "unknown"],
+    "by-hand missing from the answer": [unitBlock(KEEP_UNITS[0], "loaded", "inactive"), "unknown"],
+    "a unit with no ActiveState": [`Id=${KEEP_UNITS[0]}\nLoadState=loaded\n\n${unitBlock(KEEP_UNITS[1], "loaded", "inactive")}`, "unknown"],
+    "nothing": ["", "unknown"],
+    "noise": ["Failed to connect to bus: No such file or directory\n", "unknown"],
+  };
+  const got = Object.fromEntries(Object.entries(cases).map(([name, [text]]) => [name, says(text)]));
+  assert.deepEqual(got, Object.fromEntries(Object.entries(cases).map(([name, [, want]]) => [name, want])), "the whole verdict map");
+  assert.match(keeperState(keepText(["loaded", "activating", "start"], ["loaded", "inactive"])).why, /postmark-office-keep\.service is activating \(start\): a keep tick is in flight/);
+});
+
+test("K2 · UNDER THE LOCK, BEFORE ANY WRITE: a scheduled or by-hand keep tick in flight is busy, an unknown state refuses, and a quiet keeper lets the detach land", async () => {
+  await world();
+  const before = await storeRows();
+  const c = await office();
+  const dry = await dryRun(c, { household: "hedge-lane", check: NO_LEDGER });
+  let inside = false;
+  const lockSeen = { exclusive: async (fn) => { inside = true; try { return await fn(); } finally { inside = false; } } };
+  const asked = [];
+  const keeperOf = (text) => async () => { asked.push(inside); return keeperState(text); };
+  for (const [name, text, status, re] of [
+    ["scheduled", keepText(["loaded", "activating", "start"], ["loaded", "inactive"]), "busy", /postmark-office-keep\.service is activating \(start\): a keep tick is in flight\. It may land lines planned against the store as it was/],
+    ["by hand", keepText(["loaded", "inactive"], ["loaded", "activating", "start"]), "busy", /postmark-office-keep-by-hand\.service is activating/],
+    ["unknown", keepText(["loaded", "inactive"], ["not-found", "inactive"]), "refused", /not-found, so whether a keep tick is in flight cannot be told: a detach is written only while no keep tick is in flight/],
+  ]) {
+    const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER, ...BOUND, ...lockSeen, keeper: keeperOf(text) });
+    assert.equal(r.status, status, `${name}: ${JSON.stringify(r)}`);
+    assert.match(r.reason, re, name);
+    assert.deepEqual(await storeRows(), before, `${name}: the account, every credential and the overlay untouched`);
+  }
+  const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: NO_LEDGER, ...BOUND, ...lockSeen, keeper: keeperOf(KEEP_QUIET) });
+  assert.equal(r.status, "detached", JSON.stringify(r));
+  assert.deepEqual(asked, [true, true, true, true], "the keepers were asked under the town lock, every time");
+});
+
+test("P1 · UAT'S OWN CLONE, LOCK AND CODE: a symlinked release resolves; a copied tool, a missing office or a clone with no ledger refuses before anything is read", async () => {
+  const REL = "/srv/releases/r50";
+  const links = { [`${"/srv/postmark-office"}/tools/uat-detach-household.mjs`]: `${REL}/tools/uat-detach-household.mjs`, [UAT_TOWN_CLONE]: `${REL}/town-clone` };
+  const realpath = (p) => { if (links[p]) return links[p]; if (p.startsWith(REL)) return p; throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); };
+  const exists = (p) => p === `${REL}/town-clone/WHITE_PAGES/stamp-ledger.md`;
+  const canonical = placeRefusal({ self: `${REL}/tools/uat-detach-household.mjs`, realpath, exists });
+  assert.deepEqual(canonical, { refusal: null, town: `${REL}/town-clone`, lock: UAT_TOWN_LOCK }, "the office's own copy through its symlink: UAT's clone and UAT's lock");
+  assert.equal(UAT_TOWN_LOCK, "/srv/postmark-office/town.lock");
+  assert.match(String(placeRefusal({ self: "/home/someone/copy/tools/uat-detach-household.mjs", realpath: (p) => (p.startsWith("/home/") ? p : realpath(p)), exists }).refusal),
+    /this copy \(\/home\/someone\/copy\/tools\/uat-detach-household\.mjs\) is not UAT's office's own/);
+  assert.match(String(placeRefusal({ self: TOOL }).refusal), /\/srv\/postmark-office\/tools\/uat-detach-household\.mjs is not here/, "this box has no UAT office: refused");
+  assert.match(String(placeRefusal({ self: `${REL}/tools/uat-detach-household.mjs`, realpath, exists: () => false }).refusal), /town-clone holds no stamp ledger/);
+  // main: the place is refused before anything is read or connected, and no argument names another clone or lock
+  const err = [];
+  const ok = { markerExists: () => true, host: () => "town-rig", user: () => "uat" };
+  const copied = { self: "/home/someone/copy/tools/uat-detach-household.mjs", realpath: (p) => (p.startsWith("/home/") ? p : realpath(p)), exists };
+  assert.equal(await main(["--household", "hedge-lane", "--dry-run"], { env: {}, probe: { ...ok, place: copied }, connect: () => { throw new Error("reached a connection"); }, err: (s) => err.push(s), log: () => {} }), 2);
+  assert.match(err.join("\n"), /REFUSED before anything was read: this copy .* is not UAT's office's own/);
+  assert.match(String(parseArgs(["--household", "h", "--dry-run", "--town", "/srv/postmark-office/town-clone"]).error), /unknown argument "--town"/, "not even UAT's own path: the clone is never an argument");
 });
 
 // ── the wrapper's own refusals (TEXT PIN, weak: reads the script; the refusals run on UAT's box only) ───────────────
@@ -566,7 +641,9 @@ test("TEXT PIN (weak): the wrapper sources lib.sh's guards first, pins the offic
   for (const g of ["uat_require_root", "uat_refuse_prod", "uat_require_marker", "uat_require_user"]) assert.ok(at(g) > at('. "$HERE/lib.sh"') && at(g) < at("runuser"), `${g} runs before the backend`);
   assert.match(sh, /office_api:\(\[\^@\/\]\+\)@\(localhost\|127\\\.0\\\.0\\\.1\):5432\/world2_uat\$/, "the office's binding must be exactly UAT's");
   assert.match(sh, /printf '%s' "\$pw" \| runuser -u "\$UAT_USER" -- env -i /, "the password is a pipe into a clean environment, as uat");
-  assert.match(sh, /--password-stdin --town "\$town" "\$@"/);
+  assert.match(sh, /uat-detach-household\.mjs" --password-stdin "\$@"\n?$/m, "no --town is handed to the backend: its clone is fixed");
+  assert.match(sh, /town="\$OFFICE\/town-clone"/);
+  assert.match(sh, /\[ "\$\(realpath -e "\$office_town" 2>\/dev\/null\)" = "\$\(realpath -e "\$town" 2>\/dev\/null\)" \]/, "the office's TOWN_CLONE must be UAT's clone, by real path");
   assert.doesNotMatch(sh, /PGPASSWORD=|password=\$|echo "\$pw"/, "no password in an argument or on the screen");
 });
 
@@ -637,10 +714,15 @@ const withPins = async (t, fn) => {
   try { return await fn(); } finally { if (was === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = was; }
 };
 const realCheck = (t) => (rows, plan) => withPins(t, () => ledgerCheck(t.dir, registriesFor(rows, plan)));
-/** The real exclusion over the fixture town: a flock on a town.lock of its own, and the clone's own view under it. */
-const realBound = (t, { waitS = 30, inside = null } = {}) => ({
+/**
+ * The real exclusion over the fixture town: a flock on a town.lock of its own, the clone's own view under it, and the keep
+ * units' state as the system manager would print it (`keepText`, parsed by the tool's own keeperState; quiet by default).
+ */
+const KEEP_QUIET = "Id=postmark-office-keep.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n\nId=postmark-office-keep-by-hand.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n";
+const realBound = (t, { waitS = 30, inside = null, keepText = KEEP_QUIET } = {}) => ({
   exclusive: (fn) => withTownLock(t.lock, async () => { const r = await fn(); if (inside) await inside(r); return r; }, { waitS }),
   townNow: async () => townView(t.dir),
+  keeper: async () => keeperState(keepText),
 });
 /** Can another town writer take the lock right now? (flock -n: never waits) */
 const lockFree = (t) => spawnSync("/usr/bin/flock", ["-n", t.lock, "true"]).status === 0;
@@ -816,4 +898,56 @@ test("L6 · THE TOWN'S WRITERS ARE HELD OFF THROUGH THE COMMIT, and a writer alr
   assert.equal(r.status, "detached", JSON.stringify(r));
   assert.deepEqual(seen, { free: false, overlay: 1 }, "the COMMIT landed while the town lock was still held, and no other writer could take it");
   assert.equal(lockFree(t), true, "released once the apply returned");
+});
+
+/** Append one line to a town's ledger, signed onto its chain with the fixture's pen (as the keep's invite pass signs). */
+function appendSigned(dir, keyFile, line) {
+  const path = join(dir, "WHITE_PAGES", "stamp-ledger.md");
+  const bare = readFileSync(path, "utf8").split("\n").filter((l) => l.startsWith("- ")).map((l) => l.replace(/ · sig: \S+$/, ""));
+  const seals = ENGINE.sealChain([...bare, line]);
+  appendFileSync(path, `${line} · sig: ${edSign(null, Buffer.from(seals.at(-1), "utf8"), createPrivateKey(readFileSync(keyFile))).toString("base64url")}\n`);
+}
+
+test("L7 · A KEEP TICK PLANNED BEFORE THE DETACH (an invite lawful only through the account): busy while it is in flight; the control shows the tick it would have turned red", { skip: SKIP_L }, async () => {
+  // hedge-lane was invited by the-quay, and tess's welcome is on the ledger, so the keep's invite pass owes tess the
+  // invited side: `invite:hh:hedge-lane/hh:the-quay/invited`. Its house check is canon(houseAt(tess)) = canon(gh:5101),
+  // hh:hedge-lane only while hedge-lane lists tess's account.
+  const houses = HOUSES();
+  houses["hedge-lane"].invited_by = { by: "the-quay", named: "opal", at: "2026-08-01T12:00:00.000Z" };
+  await world({ houses });
+  const t = await ledgerTown();
+  assert.equal((await tickVerify(t)).code, 0, "green before");
+  // THE KEEPER ARRIVES AND PLANS OFF THE LOCK: its own clone of the arrival commit, the invite signed there, its strict
+  // verify green against the registry it read at its arrival (the store as it is now)
+  const kdir = tempDir("pm-uat-detach-keeper-");
+  git(kdir, "clone", "-q", t.dir, ".");
+  const invite = ENGINE.inviteInvitedLine({ date: "2026-12-04", handle: "tess", invited: "hh:hedge-lane", inviter: "hh:the-quay" });
+  appendSigned(kdir, t.keyFile, invite);
+  git(kdir, "commit", "-qam", "the keep's candidate: the invite pass");
+  const planned = await tickVerify({ ...t, dir: kdir });
+  assert.equal(planned.code, 0, `the keeper's candidate verifies against the registry it read: ${planned.out}`);
+
+  // WHILE THAT TICK IS IN FLIGHT (its unit activating, scheduled or by hand), the detach refuses busy under the lock
+  const before = await storeRows();
+  const c = await office();
+  const dry = await dryRun(c, { household: "hedge-lane", check: realCheck(t) });
+  assert.equal(dry.status, "dry-run", "the ledger as committed is green and has no invite line yet: the check alone cannot see it");
+  for (const running of [keepText(["loaded", "activating", "start"], ["loaded", "inactive"]), keepText(["loaded", "inactive"], ["loaded", "activating", "start"])]) {
+    const r = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: realCheck(t), ...realBound(t, { keepText: running }) });
+    assert.equal(r.status, "busy", JSON.stringify(r));
+    assert.match(r.reason, /a keep tick is in flight/);
+    assert.deepEqual(await storeRows(), before, "accounts, credentials and overlay untouched");
+  }
+  const unknown = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: realCheck(t), ...realBound(t, { keepText: "" }) });
+  assert.equal(unknown.status, "refused", "an unreadable keeper state refuses");
+  assert.deepEqual(await storeRows(), before);
+
+  // THE CONTROL, what the keeper check closes: a detach let through while that tick is mid-flight, and the tick's landing
+  // after it (its baseline is the clone, which the detach never moved) leaves the next tick red on the invite line
+  const through = await applyDetach(c, { household: "hedge-lane", confirm: dry.receipt.digest, note: NOTE, check: realCheck(t), ...realBound(t, { keepText: KEEP_QUIET }) });
+  assert.equal(through.status, "detached", "a quiet keeper: the detach lands (the positive path)");
+  git(t.dir, "pull", "-q", "--ff-only", kdir, "HEAD");
+  const next = await tickVerify(t);
+  assert.equal(next.code, 1, `the landed candidate is red under the new registry: ${next.out}`);
+  assert.match(next.out, /the invited side names household "hh:hedge-lane" but "tess" is gh:5101/);
 });

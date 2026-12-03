@@ -5,8 +5,10 @@
 //   deploy/uat/detach-household.sh --household <slug> [--account <gh_id>]... --apply --confirm <digest> --note "<who, which issue>"
 //
 // Run through the wrapper, as root, on the UAT box. The wrapper runs this file as `uat` with a clean environment, the
-// office role's password piped on standard input (--password-stdin) and UAT's town clone as --town. Run directly, it holds every refusal the wrapper
-// holds (below), so a direct call is no road around the fence.
+// office role's password piped on standard input (--password-stdin). Run directly, it holds every refusal the wrapper
+// holds (below), so a direct call is no road around the fence. Its store, its town clone (/srv/postmark-office/town-clone),
+// its town lock (/srv/postmark-office/town.lock) and its own code (/srv/postmark-office/tools) are all UAT's, fixed here and
+// compared by real path: no argument or environment names another.
 //
 // WHY (CORE-210/a, Darko 2026-12-03, in the picker): "Un-join testers the present way and accept the red record on the
 // test site this week" — the option he chose ends "Rivet builds a detach the check does not trip, on the week 50 train."
@@ -51,13 +53,21 @@
 // the town clone must still be at the commit the verifier judged, with a clean tracked view, and the store's registry must
 // still be the one the verifier was handed. Anything that moved refuses, and nothing is written.
 //
+// AND NO KEEP TICK IN FLIGHT. The keep plans off the lock, against the registry it wrote at its arrival, and its landing
+// checks the clone, not the store, so a tick that arrived before a detach could land after it an invite line the detach
+// has made red. Under the town lock, before the transaction, both keep units (postmark-office-keep.service and its
+// by-hand twin) must be quiet in the local system manager: inactive or failed, never `activating` (a running oneshot).
+// An unreadable or unknown state refuses too. Nothing is started or stopped. A tick that starts after that answer waits
+// at its arrival for this same lock, and so reads the store after the COMMIT.
+//
 // ── THE FENCE: NONE OF IT IS A SWITCH ───────────────────────────────────────
 //
 // Before any connection: the UAT marker (root's file, deploy/uat/lib.sh), a hostname that is not prod's, the `uat` user,
 // and no environment or argument that could name another target (PG* target variables, WORLD2_PG_URL, DATABASE_URL, a
 // --db or --url): the target is FIXED here, 127.0.0.1:5432/world2_uat as office_api, and nothing on the command line
-// changes it. Inside the transaction, the connected database and role are read back from the server itself. No flag
-// skips any of it.
+// changes it. This file must be UAT's office's own copy, and the clone and lock UAT's own (by real path; a copied tool
+// refuses). Inside the transaction, the connected database and role are read back from the server itself. No flag skips
+// any of it.
 //
 // NOTHING SECRET IS PRINTED OR KEPT: no password, no key, no token, no hash. The receipt and the overlay row carry
 // counts, households, handles, logins and ids, which the town's own registry already shows.
@@ -76,7 +86,6 @@ import { UAT_MARKER } from "../src/uat-live-attachments.mjs";
 import { RETIRED_KIND } from "../src/static-keys.mjs";
 import { registryRowsVia } from "../src/registry-store.mjs";
 import { registryFromRows } from "../src/registry-rows.mjs";
-import { townLockPath } from "../src/town-lock.mjs";
 import { owedOnly } from "./stamp-verify-owed.mjs";
 
 // ── THE FIXED TARGET ─────────────────────────────────────────────────────────
@@ -94,6 +103,19 @@ export const PROD_HOSTNAME = /^ip-172-31-39-65/;
 /** Anything in the environment that could name another target, or another town engine for the ledger check. */
 export const TARGET_ENV = Object.freeze(["PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGSERVICE", "PGSERVICEFILE",
   "PGOPTIONS", "PGPASSFILE", "PGTARGETSESSIONATTRS", "WORLD2_PG_URL", "DATABASE_URL", "TOWN_PINS_DIR", "TOWN_LOCK"]);
+
+/**
+ * UAT's office, its town clone and its town lock, where the UAT kit puts them (deploy/uat/env/office.env.template §
+ * TOWN_CLONE; deploy/office-keep.sh § LOCK). The command line judges and fences THESE, compared by real path, never a
+ * clone or a lock a caller names: a check on another clone could miss a line on UAT's own ledger while the fixed store
+ * target writes UAT's store.
+ */
+export const UAT_OFFICE = "/srv/postmark-office";
+export const UAT_TOWN_CLONE = `${UAT_OFFICE}/town-clone`;
+export const UAT_TOWN_LOCK = `${UAT_OFFICE}/town.lock`;
+const UAT_TOOL = `${UAT_OFFICE}/tools/uat-detach-household.mjs`;
+/** The two units that run the keep tick (deploy/postmark-office-keep{,-by-hand}.service, both oneshot, one script). */
+export const KEEP_UNITS = Object.freeze(["postmark-office-keep.service", "postmark-office-keep-by-hand.service"]);
 
 export const LOCK_TIMEOUT_MS = 2000;
 export const STATEMENT_TIMEOUT_MS = 5000;
@@ -114,6 +136,51 @@ export function hostRefusal(env, { markerExists = () => existsSync(UAT_MARKER), 
   const named = TARGET_ENV.filter((k) => env[k] !== undefined);
   if (named.length) return `the environment names ${named.join(", ")}: the target is fixed (${UAT_HOST}:${UAT_PORT}/${UAT_FENCE.database} as ${UAT_FENCE.role}) and nothing may move it`;
   return null;
+}
+
+/**
+ * The place's refusal, or null with `{ town, lock }`: this file must BE UAT's office's copy, and the clone UAT's own, both
+ * by real path (a symlinked release resolves; a copy elsewhere does not). Run before anything connects. `probe` is the
+ * suite's seam (this file's path, the real-path reader); the CLI passes the real ones.
+ */
+export function placeRefusal({ self = fileURLToPath(import.meta.url), realpath = realpathSync, exists = existsSync } = {}) {
+  const real = (p) => { try { return realpath(p); } catch { return null; } };
+  const mine = real(self), office = real(UAT_TOOL);
+  if (!office) return { refusal: `${UAT_TOOL} is not here: this runs only as UAT's office's own copy` };
+  if (mine !== office) return { refusal: `this copy (${mine ?? self}) is not UAT's office's own (${office}): a copied tool would check and lock another office's files while it writes UAT's store` };
+  const town = real(UAT_TOWN_CLONE);
+  if (!town || !exists(join(town, "WHITE_PAGES", "stamp-ledger.md"))) return { refusal: `${UAT_TOWN_CLONE} holds no stamp ledger: the detach checks UAT's own ledger and no other` };
+  return { refusal: null, town, lock: UAT_TOWN_LOCK };
+}
+
+/**
+ * Are the keep tick's units quiet? From `systemctl show <units> -p Id,LoadState,ActiveState,SubState`'s text. A oneshot
+ * that is running reads `activating`, not `active`, so only `inactive` and `failed` (a finished run) are quiet; every
+ * other state is a keeper in flight (`busy`). A unit missing from the answer, not found, or unparseable is UNKNOWN, which
+ * refuses as surely as busy: quiet is never assumed.
+ */
+export function keeperState(text, units = KEEP_UNITS) {
+  const seen = new Map();
+  for (const block of String(text ?? "").split(/\n\s*\n/)) {
+    const f = Object.fromEntries(block.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+    if (f.Id) seen.set(f.Id, f);
+  }
+  for (const u of units) {
+    const f = seen.get(u);
+    if (!f || !f.LoadState || !f.ActiveState) return { quiet: false, busy: false, why: `the system manager's state of ${u} could not be read` };
+    if (f.LoadState !== "loaded" && f.LoadState !== "masked") return { quiet: false, busy: false, why: `${u} is ${f.LoadState}, so whether a keep tick is in flight cannot be told` };
+    if (f.ActiveState !== "inactive" && f.ActiveState !== "failed") return { quiet: false, busy: true, why: `${u} is ${f.ActiveState}${f.SubState ? ` (${f.SubState})` : ""}: a keep tick is in flight` };
+  }
+  return { quiet: true, busy: false, why: null };
+}
+
+/** The local system manager's answer for the keep units: /usr/bin/systemctl, the system bus, a clean environment. */
+export function readKeeper() {
+  if (!existsSync("/usr/bin/systemctl")) return { quiet: false, busy: false, why: "there is no /usr/bin/systemctl here, so whether a keep tick is in flight cannot be told" };
+  const r = spawnSync("/usr/bin/systemctl", ["--system", "--no-pager", "show", ...KEEP_UNITS, "-p", "Id,LoadState,ActiveState,SubState"],
+    { encoding: "utf8", timeout: 10_000, env: { PATH: "/usr/bin:/bin", LANG: "C" } });
+  if (r.status !== 0) return { quiet: false, busy: false, why: `the system manager did not answer for the keep units (exit ${r.status ?? r.signal})` };
+  return keeperState(r.stdout);
 }
 
 /**
@@ -386,7 +453,7 @@ async function credentialCounts(q, plan) {
 
 /**
  * The dry run: the fence, the plan, the counts and the ledger check, in a READ ONLY transaction. Writes nothing.
- * `check(rows, plan)` is the ledger check (the CLI's runs the pinned verifier over --town).
+ * `check(rows, plan)` is the ledger check (the CLI's runs the pinned verifier over UAT's own clone).
  */
 export async function dryRun(client, { household, accounts = null, fence = UAT_FENCE, check }) {
   await client.query("BEGIN READ ONLY");
@@ -418,10 +485,10 @@ export async function dryRun(client, { household, accounts = null, fence = UAT_F
  * then the credential tables, then the household's row. `check` as in dryRun; `now` is the suite's clock. With no
  * `exclusive` or no `townNow` it refuses: there is no apply without the writers held off.
  */
-export async function applyDetach(client, { household, accounts = null, confirm, note, fence = UAT_FENCE, check, exclusive = null, townNow = null, now = () => new Date() }) {
+export async function applyDetach(client, { household, accounts = null, confirm, note, fence = UAT_FENCE, check, exclusive = null, townNow = null, keeper = null, now = () => new Date() }) {
   if (!confirm) return refuse("an apply quotes the dry run's digest (--confirm), so what it writes is what was read");
   if (!note || !String(note).trim()) return refuse("an apply says who ran it and under which issue (--note)");
-  if (typeof exclusive !== "function" || typeof townNow !== "function") return refuse("no town writer exclusion is bound to this apply, so the ledger it checked could move before it commits: nothing was written");
+  if (typeof exclusive !== "function" || typeof townNow !== "function" || typeof keeper !== "function") return refuse("no town writer exclusion is bound to this apply, so the ledger it checked could move before it commits: nothing was written");
 
   // 1. outside the write: fence, plan, ledger check
   const first = await dryRun(client, { household, accounts, fence, check });
@@ -429,11 +496,27 @@ export async function applyDetach(client, { household, accounts = null, confirm,
   if (first.receipt.digest !== confirm) return refuse(`the store has moved since the dry run (digest ${first.receipt.digest}, not ${confirm}): run the dry run again`, { receipt: first.receipt });
 
   // 2. the write, under the town lock through its COMMIT
-  return exclusive(() => landDetach(client, { household, accounts, confirm, note, fence, townNow, now, first }));
+  return exclusive(() => landDetach(client, { household, accounts, confirm, note, fence, townNow, keeper, now, first }));
 }
 
-/** applyDetach's second half, run under the town lock: the bound inputs re-read, then the one transaction. */
-async function landDetach(client, { household, accounts, confirm, note, fence, townNow, now, first }) {
+/**
+ * applyDetach's second half, run under the town lock: no keep tick in flight, the bound inputs re-read, then the one
+ * transaction.
+ *
+ * NO KEEP TICK IN FLIGHT (the delta review of 9a5db814). The keep holds the town lock only at its arrival (where it
+ * writes the registry file from the store) and its landing (which checks the clone, never the store); it plans off the
+ * lock, its invite pass among it, and an invite line names `hh:<slug>` for a pin-keyed resident, lawful only while the
+ * house lists the account. So a tick that arrived before this detach could land, after it, a line the detach has made red.
+ * Under the town lock, a tick between its arrival and its landing is still its unit's run: `keeper()` must answer quiet
+ * (both units inactive or failed; a running oneshot reads `activating`), and unknown refuses too. A tick that starts after
+ * this answer waits at its arrival for this same lock, so it reads the store after the COMMIT. No unit is started,
+ * stopped or touched.
+ */
+async function landDetach(client, { household, accounts, confirm, note, fence, townNow, keeper, now, first }) {
+  const keep = await keeper();
+  if (!keep?.quiet) return keep?.busy
+    ? { status: "busy", reason: `${keep.why}. It may land lines planned against the store as it was before this detach, so nothing was written; run it again once the tick has finished.` }
+    : refuse(`${keep?.why ?? "the keep tick's state could not be read"}: a detach is written only while no keep tick is in flight, so nothing was written`);
   const town = await townNow();
   if (!first.bound?.town || town.sha !== first.bound.town || !town.clean)
     return refuse(`the town moved since its ledger was checked (checked ${String(first.bound?.town).slice(0, 12)}, now ${String(town.sha).slice(0, 12)}${town.clean ? "" : " with changes nobody committed"}): nothing was written; run the dry run again`);
@@ -494,7 +577,8 @@ async function landDetach(client, { household, accounts, confirm, note, fence, t
 
 // ── THE COMMAND LINE ─────────────────────────────────────────────────────────
 
-const FLAGS_WITH_VALUE = new Set(["--household", "--account", "--confirm", "--note", "--town"]);
+// No --town and no lock path: the clone and the lock are UAT's own (placeRefusal), as the store target is.
+const FLAGS_WITH_VALUE = new Set(["--household", "--account", "--confirm", "--note"]);
 // --password-stdin: the office role's password arrives on standard input, as the wrapper pipes it (lib.sh's rule: a
 // password is data in a pipe, never an argument). Without it, PGPASSWORD in the environment.
 const FLAGS = new Set([...FLAGS_WITH_VALUE, "--dry-run", "--apply", "--json", "--password-stdin"]);
@@ -514,7 +598,6 @@ export function parseArgs(argv) {
   }
   if (!out.household) return { error: "--household <slug> is required" };
   if (Boolean(out.dry_run) === Boolean(out.apply)) return { error: "say --dry-run or --apply" };
-  if (!out.town) return { error: "--town <UAT's town clone> is required: the ledger is asked before any detach" };
   return out;
 }
 
@@ -524,12 +607,13 @@ const readStdin = async (stdin = process.stdin) => { let s = ""; for await (cons
 export async function main(argv = process.argv.slice(2), { env = process.env, probe = {}, log = console.log, err = console.error, connect = null, stdin = undefined } = {}) {
   const fenced = hostRefusal(env, probe);
   if (fenced) { err(`uat-detach-household: REFUSED before anything was read: ${fenced}`); return 2; }
+  const place = placeRefusal(probe.place);
+  if (place.refusal) { err(`uat-detach-household: REFUSED before anything was read: ${place.refusal}`); return 2; }
   const call = parseArgs(argv);
   if (call.error) { err(`uat-detach-household: ${call.error}`); return 2; }
-  if (!existsSync(join(call.town, "WHITE_PAGES", "stamp-ledger.md"))) { err(`uat-detach-household: ${call.town} holds no stamp ledger`); return 2; }
   const password = call.password_stdin ? (await readStdin(stdin)).replace(/\r?\n$/, "") : env.PGPASSWORD;
   if (!connect && !password) { err("uat-detach-household: no password (the wrapper pipes the office role's password with --password-stdin; never an argument)"); return 2; }
-  const check = (rows, plan) => ledgerCheck(call.town, registriesFor(rows, plan), { env });
+  const check = (rows, plan) => ledgerCheck(place.town, registriesFor(rows, plan), { env });
   let client;
   try {
     if (connect) client = await connect();
@@ -547,9 +631,9 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
     const r = call.dry_run
       ? await dryRun(client, { household: call.household, accounts, check })
       : await applyDetach(client, { household: call.household, accounts, confirm: call.confirm, note: call.note, check,
-        // the town lock every town writer takes (src/town-lock.mjs § townLockPath: /srv/postmark-office/town.lock beside
-        // this release; TOWN_LOCK is refused above, so nothing moves it), and the shared clone's view under it
-        exclusive: (fn) => withTownLock(townLockPath(), fn), townNow: () => townView(call.town) });
+        // UAT's own town lock (the one every town writer takes) and UAT's own clone, both fixed by placeRefusal; the keep
+        // units' state from the local system manager. TOWN_LOCK is refused above, and nothing on the command line moves any.
+        exclusive: (fn) => withTownLock(place.lock, fn), townNow: () => townView(place.town), keeper: readKeeper });
     const line = JSON.stringify(r);
     if (call.json) log(line);
     else if (r.status === "dry-run") log(`dry run: ${call.household} would detach ${r.receipt.accounts.map((a) => `${a.login} (${a.id}): ${a.handles.join(", ") || "no residents"}`).join("; ")}; would retire ${JSON.stringify(r.receipt.would_retire)}; ledger: ${r.receipt.ledger.lines} lines green at ${String(r.receipt.ledger.town).slice(0, 12)} (${r.receipt.ledger.owed} owed sentence(s)), none added. Apply with --confirm ${r.receipt.digest}`);

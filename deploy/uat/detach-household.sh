@@ -13,12 +13,14 @@
 # with no UAT marker, and a missing `uat` user. It reads the office's OWN store binding from /etc/postmark-office.env and
 # refuses unless it is exactly UAT's (office_api on loopback port 5432, database world2_uat): the detach must write the
 # store the running UAT sign-in reads. It refuses an office that has not loaded the overlay's code (the unit started
-# before the release carrying it). Then it runs the backend as `uat`, with a clean environment, the password in a pipe,
-# and UAT's town clone for the ledger check. The backend holds the same fence again on its own (a direct call is no road
-# around this one) and reads the connected database and role back from the server inside its transaction.
+# before the release carrying it), and an office whose TOWN_CLONE is not UAT's clone (/srv/postmark-office/town-clone).
+# Then it runs the backend as `uat`, with a clean environment and the password in a pipe. The backend holds the same fence
+# again on its own (a direct call is no road around this one): its store, clone, town lock and code are UAT's, fixed and
+# compared by real path; it reads the connected database and role back from the server inside its transaction; and it
+# writes only under the town lock, while neither keep unit is running.
 #
-# No argument moves the target: the backend refuses --db, --url and every PG* target variable, and this wrapper refuses
-# --town and --password-stdin (it supplies both). Nothing here prints the password; nothing here prints a key or a hash.
+# No argument moves the target: the backend refuses --db, --url, --town and every PG* target variable, and this wrapper
+# refuses --town and supplies --password-stdin itself. Nothing here prints the password; nothing here prints a key or a hash.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib.sh"
@@ -35,7 +37,10 @@ uat_require_marker
 uat_require_user
 
 for a in "$@"; do
-  case "$a" in --town|--password-stdin) uat_die "$a is this wrapper's to supply, never the caller's." ;; esac
+  case "$a" in
+    --password-stdin) uat_die "$a is this wrapper's to supply, never the caller's." ;;
+    --town) uat_die "--town is not taken: the detach checks UAT's own clone, $OFFICE/town-clone, and no other." ;;
+  esac
 done
 
 # One value from the office's env file, as systemd reads it (a surrounding pair of quotes stripped). Prints nothing when absent.
@@ -56,9 +61,13 @@ pw="$(printf '%s' "${BASH_REMATCH[2]}" | "$NODE" -e 'let s = ""; process.stdin.o
   || uat_die "the office's store password could not be read from its connection string."
 unset url
 
-town="$(env_value TOWN_CLONE)"
-case "$town" in /*) ;; *) uat_die "the office's TOWN_CLONE ($town) is not an absolute path." ;; esac
-[ -f "$town/WHITE_PAGES/stamp-ledger.md" ] || uat_die "the office's TOWN_CLONE ($town) holds no stamp ledger to check the detach against."
+# The clone the backend checks is fixed (tools/uat-detach-household.mjs § UAT_TOWN_CLONE); the office's own must be the same
+# one, by real path, so the ledger the detach judges is the ledger the office and its keep tick write.
+town="$OFFICE/town-clone"
+office_town="$(env_value TOWN_CLONE)"
+[ -n "$office_town" ] && [ "$(realpath -e "$office_town" 2>/dev/null)" = "$(realpath -e "$town" 2>/dev/null)" ] \
+  || uat_die "the office's TOWN_CLONE ($office_town) is not UAT's clone ($town): the detach would judge a ledger the office does not write."
+[ -f "$town/WHITE_PAGES/stamp-ledger.md" ] || uat_die "$town holds no stamp ledger to check the detach against."
 
 # The running sign-in must read the overlay: the release carries the code, and the office was started after it landed.
 code="$OFFICE/src/uat-live-attachments.mjs"
@@ -73,4 +82,4 @@ extra=()
 [ -f "$TRUST" ] && extra+=("STAMP_UAT_TRUST=$TRUST")
 uat_say "detach: $(printf '%q ' "$@")(as $UAT_USER, against world2_uat as office_api; the ledger checked in $town)"
 printf '%s' "$pw" | runuser -u "$UAT_USER" -- env -i PATH=/usr/bin:/bin HOME=/nonexistent LANG=C.UTF-8 "${extra[@]}" \
-  "$NODE" "$OFFICE/tools/uat-detach-household.mjs" --password-stdin --town "$town" "$@"
+  "$NODE" "$OFFICE/tools/uat-detach-household.mjs" --password-stdin "$@"
