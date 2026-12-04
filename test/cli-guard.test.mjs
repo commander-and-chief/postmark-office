@@ -253,6 +253,8 @@ const ROSTER = {
   "deploy/keep-history.mjs": { args: [], code: 2, needle: "usage: keep-history.mjs write" },
   // CORE-165: UAT's migration plan; no --db or --release, so it refuses on usage before it runs sudo or psql.
   "deploy/uat/migrate-plan.mjs": { args: [], code: 2, needle: "usage: migrate-plan.mjs --db" },
+  // POS-1330: the UAT detach's backend. Off the UAT box (no marker) its host fence refuses before it reads or connects anything.
+  "tools/uat-detach-household.mjs": { args: [], env: { ...NO_PG, PGHOST: undefined, PGPORT: undefined }, code: 2, needle: "REFUSED before anything was read" },
   "deploy/welcome-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "deploy/invite-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "deploy/settle-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
