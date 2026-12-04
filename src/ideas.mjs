@@ -9,17 +9,21 @@
 //
 // ── A PERMISSIVE LAW ────────────────────────────────────────────────────────
 //
-//   posted · shaped · built · tested · integrated · launched
-//   · declined · duplicate
+//   posted · shaping · implementing · testing · integrating · preparing-launch
+//   · launched · declined · duplicate
 //
-// THE PATH'S SIX WORDS (Darko, 2026-12-03, CORE-207; POS-854/a "Rename, then
-// convert"): each names a stage ALREADY REACHED, so a post at "built" has been
-// built, one at "tested" has been tested. "launched" is the last stage of the
-// path; "declined" and "duplicate" are the two exits. They replaced the old
-// words with no alias and no conversion: in-conversation, ruled-in, building
-// and shipped are gone ("built" keeps its spelling but is now the third stage,
-// not the fifth). No stored idea post existed, and a removed word is simply
-// not a stage (refused, naming the new ones).
+// POSTED, THEN THE PROJECT'S SIX STAGES (Darko, 2026-12-04, POS-1337/a: "Posted,
+// then the six stages"; the stages are CORE-207's, one vocabulary on Linear and
+// in the town). An idea starts at "posted" while it waits in the Think Tank, then
+// shows its project's stage as it moves: shaping, implementing, testing,
+// integrating, preparing-launch, launched. "declined" and "duplicate" are the two
+// exits. The stage that reads "preparing launch" to a resident is spelled
+// `preparing-launch` on the wire, as every multi-word state here is hyphenated
+// (not-a-bug, the old in-conversation): one value, no space and no second spelling.
+// The old production words (in-conversation, ruled-in, building, built, shipped) and
+// the candidate words that were ruled and superseded within a day (shaped, tested,
+// integrated) are NOT stages and have no alias: a move to one is refused, naming the
+// words above. No stored idea post existed, so nothing was mapped or converted.
 //
 // The town's hands (IDEA_HANDS) move an idea to ANY named stage, in any order,
 // each move carrying an optional credit, link and note. Nothing gates a stage
@@ -59,9 +63,9 @@ export const STATE_LAUNCHED = "launched";
 export const STATE_DECLINED = "declined";
 export const STATE_DUPLICATE = "duplicate";
 
-/** Every stage an idea may stand in: the path's six words, each a stage reached, then the two exits. The hands move it to any of them, in any order. */
-export const IDEA_STAGES = Object.freeze([STATE_POSTED, "shaped", "built", "tested", "integrated", STATE_LAUNCHED, STATE_DECLINED, STATE_DUPLICATE]);
-/** The stages an idea is finished in (the Posts project: "every class declares its finished states"): the path's last word and the two exits. */
+/** Every stage an idea may stand in: posted (waiting in the Think Tank), the project's six stages, then the two exits. The hands move it to any of them, in any order. `preparing-launch` is the one wire spelling of "preparing launch". */
+export const IDEA_STAGES = Object.freeze([STATE_POSTED, "shaping", "implementing", "testing", "integrating", "preparing-launch", STATE_LAUNCHED, STATE_DECLINED, STATE_DUPLICATE]);
+/** The stages an idea is finished in (the Posts project: "every class declares its finished states"): the project's last stage and the two exits. */
 export const IDEA_FINISHED = Object.freeze([STATE_LAUNCHED, STATE_DECLINED, STATE_DUPLICATE]);
 
 /** Who moves an idea and answers its sign-ups (Wright, 2026-10-09). */
