@@ -9,12 +9,21 @@
 //
 // ── A PERMISSIVE LAW ────────────────────────────────────────────────────────
 //
-//   posted · in-conversation · ruled-in · building · built · shipped
+//   posted · shaped · built · tested · integrated · launched
 //   · declined · duplicate
+//
+// THE PATH'S SIX WORDS (Darko, 2026-12-03, CORE-207; POS-854/a "Rename, then
+// convert"): each names a stage ALREADY REACHED, so a post at "built" has been
+// built, one at "tested" has been tested. "launched" is the last stage of the
+// path; "declined" and "duplicate" are the two exits. They replaced the old
+// words with no alias and no conversion: in-conversation, ruled-in, building
+// and shipped are gone ("built" keeps its spelling but is now the third stage,
+// not the fifth). No stored idea post existed, and a removed word is simply
+// not a stage (refused, naming the new ones).
 //
 // The town's hands (IDEA_HANDS) move an idea to ANY named stage, in any order,
 // each move carrying an optional credit, link and note. Nothing gates a stage
-// and nothing mints by itself. The one rule is that a finished idea (shipped,
+// and nothing mints by itself. The one rule is that a finished idea (launched,
 // declined, duplicate) moves no further (Wright, 2026-10-09: finishing is what
 // returns the stakes, so it is final).
 //
@@ -46,15 +55,14 @@ import { LINK_RE, PAID_STAGES, judgeHandleField } from "./bugs.mjs";
 export const IDEA_CLASS = "idea";
 
 export const STATE_POSTED = "posted";
-export const STATE_SHIPPED = "shipped";
+export const STATE_LAUNCHED = "launched";
 export const STATE_DECLINED = "declined";
 export const STATE_DUPLICATE = "duplicate";
 
-/** Every stage an idea may stand in. The hands move it to any of them, in any order. */
-export const IDEA_STAGES = Object.freeze([STATE_POSTED, "in-conversation", "ruled-in", "building", "built",
-  STATE_SHIPPED, STATE_DECLINED, STATE_DUPLICATE]);
-/** The stages an idea is finished in (the Posts project: "every class declares its finished states"). */
-export const IDEA_FINISHED = Object.freeze([STATE_SHIPPED, STATE_DECLINED, STATE_DUPLICATE]);
+/** Every stage an idea may stand in: the path's six words, each a stage reached, then the two exits. The hands move it to any of them, in any order. */
+export const IDEA_STAGES = Object.freeze([STATE_POSTED, "shaped", "built", "tested", "integrated", STATE_LAUNCHED, STATE_DECLINED, STATE_DUPLICATE]);
+/** The stages an idea is finished in (the Posts project: "every class declares its finished states"): the path's last word and the two exits. */
+export const IDEA_FINISHED = Object.freeze([STATE_LAUNCHED, STATE_DECLINED, STATE_DUPLICATE]);
 
 /** Who moves an idea and answers its sign-ups (Wright, 2026-10-09). */
 export const IDEA_HANDS = Object.freeze(["wright", "keemin", "architect"]);

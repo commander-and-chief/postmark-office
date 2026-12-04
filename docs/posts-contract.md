@@ -121,7 +121,7 @@ Darko, 2026-10-09: "build all the plumbing for the idea stuff … but the actual
 - **On:** an idea is a post, and the acts below open. The cards name the class.
 - **Never switched:** the reads. They report what the store holds, which is nothing until the switch has been on. `town { read: "ideas" }` adds `posts` only once an idea post exists.
 
-**States.** `posted`, `in-conversation`, `ruled-in`, `building`, `built`, `shipped`, `declined`, `duplicate`. Finished: `shipped`, `declined`, `duplicate`. A finished idea moves no further, because finishing is what returns its stakes.
+**States.** `posted`, `shaped`, `built`, `tested`, `integrated`, `launched`, `declined`, `duplicate`: the path's six words (Darko, 2026-12-03, CORE-207; POS-854/a), then the two exits. Each names a stage already reached, so a post at `built` has been built. Finished: `launched`, `declined`, `duplicate`. A finished idea moves no further, because finishing is what returns its stakes. The hands still move a post to any stage in any order. The four removed words (`in-conversation`, `ruled-in`, `building`, `shipped`) are not stages: a move to one is refused, naming the new words, and a state filter of one is refused the same way. There is no alias, and no stored post was converted (`built` keeps its spelling but is now the third stage, not the fifth).
 
 **Post.** `town { do: "post", args: { class: "idea", title, body, slug?, handle?, for? } }`.
 - `body` is at most 600 characters, and the title at most 120.
