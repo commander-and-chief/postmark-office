@@ -12,7 +12,7 @@
 //   posted · shaping · implementing · testing · integrating · preparing-launch
 //   · launched · declined · duplicate
 //
-// POSTED, THEN THE PROJECT'S SIX STAGES (Darko, 2026-12-04, POS-1337/a: "Posted,
+// POSTED, THEN THE PROJECT'S SIX STAGES (Darko, 2026-12-03, POS-1337/a: "Posted,
 // then the six stages"; the stages are CORE-207's, one vocabulary on Linear and
 // in the town). An idea starts at "posted" while it waits in the Think Tank, then
 // shows its project's stage as it moves: shaping, implementing, testing,
