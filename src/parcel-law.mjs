@@ -4,9 +4,12 @@
 // world: two law marks in the Keeping Works (the-town/claim-cap, value 3, and
 // the-town/one-per-resident), and the fold that enforces them
 // (tools/marks-fold.mjs, whose ONE_PER_RESIDENT_REFUSAL is the sentence). The
-// office's doors refuse the same thing one step earlier — before anything is
-// written — so a resident reads the law's own sentence at the door instead of a
-// quarantine at the next settlement.
+// office's doors do NOT refuse it (R11, Darko 2026-10-04: the door accepts every
+// physically legal act and the settlement applies the limit; an early refusal
+// here was dropped, POS-364). They SAY it: parcel-room.mjs § parcelRoomNoteOf
+// answers a claimant who already holds a parcel with these sentences, first, and
+// the claim is written (POS-1355), so a resident reads the law's own sentence at
+// the door instead of a quarantine at the next settlement.
 //
 // THE SENTENCE IS THE WORLD'S. `onePerResidentDefect(fold)` hands back the
 // fold's own constant when the clone carries it, and this file's copy only when
