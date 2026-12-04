@@ -37,10 +37,11 @@ test("a resident who holds a parcel is told one-per-resident first, naming it an
   const note = ask({ by: "ash", fact: TIGHT, rows: [{ slug: "ash/the-roost", who: "ash" }] });
   assert.equal(note.holds, "ash/the-roost");
   assert.ok(note.note.startsWith(onePerResidentDefect(engine)), "the office's own sentence, first");
-  assert.ok(note.note.includes(onePerResidentHint("ash/the-roost")), "then the hint naming the held parcel and the same-slug amend");
+  assert.ok(note.note.includes(onePerResidentHint("ash/the-roost", { held: 1, room: 1 })), "then the hint naming the held parcel and the same-slug amend");
   assert.match(note.note, /you hold ash\/the-roost — to move your ground, amend that parcel \(amend: true, same slug\)/);
   assert.equal(note.buy_room, undefined, "room bought is for a housemate: no pointer on this claim");
-  assert.doesNotMatch(JSON.stringify(note), /buy[-_]room|has room for|capped/);
+  assert.doesNotMatch(JSON.stringify(note), /buy[-_]room|buy-parcel-room|capped|within the household's three/, "no buying pointer, no stale three in the office's hint (the World's own sentence above it is unchanged)");
+  assert.match(note.note, /A housemate may claim their own when the household has room: it has no room now \(it holds 1 and has room for 1\)\./, "and the room it speaks of is the household's own, read");
   assert.match(note.note, /Your claim is written/, "R11: it is still accepted");
 });
 
@@ -51,6 +52,33 @@ test("the same claimant in a household WITH spare room hears the same, and no bu
     assert.ok(note.note.startsWith(ONE_PER_RESIDENT_SENTENCE));
     assert.equal(note.buy_room, undefined, JSON.stringify(fact));
   }
+});
+
+// The housemate clause says what is true for THIS household (Wright, POS-1355: "that a housemate may claim their own when the
+// household has room, and whether it has room now"), from the engine's own parcelRoomOf over the facts the door read.
+const HOUSEMATE = (tail) => `A housemate may claim their own when the household has room: ${tail}. Your claim is written`;
+test("the housemate clause is conditional on the household's room, and says whether it has room now: full, spare, legacy, unread", () => {
+  const full = ask({ by: "ash", fact: TIGHT, rows: [{ slug: "ash/the-roost", who: "ash" }] }).note;
+  assert.ok(full.includes(HOUSEMATE("it has no room now (it holds 1 and has room for 1)")), full);
+  const spare = ask({ by: "ash", fact: SPARE, rows: [{ slug: "ash/the-roost", who: "ash" }] }).note;
+  assert.ok(spare.includes(HOUSEMATE("it has room now (it holds 1 and has room for 2)")), spare);
+  const legacy = ask({ by: "ash", fact: OLD, rows: [{ slug: "ash/the-roost", who: "ash" }] }).note;
+  assert.ok(legacy.includes(HOUSEMATE("it has room now (it holds 1 and has room for 3)")), legacy);
+  const unread = ask({ by: "ash", fact: null }).note;
+  assert.ok(unread.includes(HOUSEMATE("whether it has room now could not be read here")), unread);
+  const clause = unread.slice(unread.indexOf("A housemate may claim"));   // the World's own sentence above it says "up to three", unchanged
+  assert.doesNotMatch(clause, /has room for \d|it holds \d|three|has room now \(/, "unread room is never guessed as three, or as any number");
+  const noEngine = parcelRoomNoteOf({ kind: "parcel", held: 1, fact: TIGHT, engine: {}, by: "ash", own: ["ash/the-roost"] }).note;
+  assert.ok(noEngine.includes(HOUSEMATE("whether it has room now could not be read here")), "no engine law: unread, not a guess");
+  for (const n of [full, spare, legacy, unread, noEngine]) {
+    assert.doesNotMatch(n, /within the household's three/, "the stale clause is gone");
+    assert.ok(n.includes("you hold ash/the-roost — to move your ground, amend that parcel (amend: true, same slug)"), "the held parcel and the amend route stay");
+    assert.ok(n.startsWith(ONE_PER_RESIDENT_SENTENCE), "the World's sentence, unchanged, first");
+  }
+});
+
+test("a housemate's room note is not said from unread facts (nothing it cannot read)", () => {
+  assert.equal(ask({ by: "cedar", fact: null }), null);
 });
 
 test("the claimant's own open claim counts as holding (a draft, pending or held-review claim is a parcel claimed)", () => {

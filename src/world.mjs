@@ -6538,7 +6538,7 @@ async function discloseParcelRoom(result, by, clean = null) {
     const { held, own } = parcelsHeldFrom(rows, by, result.id); // POS-1355: who holds what, so a resident's own parcel is named, never guessed from the count
     const facts = await houseFactsNow({ townClone: process.env.TOWN_CLONE ?? join(HERE, "..", "town-clone") });
     if (facts === null && !own.length) return;               // the room note needs the facts; the one-per-resident advice does not
-    const note = parcelRoomNoteOf({ kind: "parcel", held, fact: facts?.[house.key], engine: await foldConstants(), by, own });
+    const note = parcelRoomNoteOf({ kind: "parcel", held, fact: facts === null ? null : facts[house.key], engine: await foldConstants(), by, own });
     if (note) result.parcel_room = note;
   } catch (e) {
     console.error(`[world] the parcel-room note tripped (${String(e?.message ?? e).slice(0, 160)}) — the claim stands`);

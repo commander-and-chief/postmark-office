@@ -33,11 +33,23 @@ export function onePerResidentDefect(fold = null) {
   return typeof s === "string" && s ? s : ONE_PER_RESIDENT_SENTENCE;
 }
 
-/** The hint beside it: which parcel they hold, and the two honest ways on. */
-export function onePerResidentHint(heldId) {
+/**
+ * The hint beside it: which parcel they hold, and the two honest ways on.
+ *
+ * The housemate clause is conditional on the household's ROOM, which is not always three (POS-1355; POS-762: a
+ * household declared after 2026-10-31 holds one and buys more, up to three). `room` is what the door read of it,
+ * `{ held, room }` from the engine's own `parcelRoomOf` and the household's count, or null when it could not be
+ * read: then the clause says it could not be, and never guesses a number of places.
+ */
+export function onePerResidentHint(heldId, room = null) {
+  const known = Number.isInteger(room?.held) && Number.isInteger(room?.room);
+  const now = !known ? "whether it has room now could not be read here"
+    : room.held < room.room
+      ? `it has room now (it holds ${room.held} and has room for ${room.room})`
+      : `it has no room now (it holds ${room.held} and has room for ${room.room})`;
   return `you hold ${heldId} — to move your ground, amend that parcel (amend: true, same slug); `
     + "a second parcel for one resident is the founder's word, not the door's. "
-    + "A housemate may claim their own, within the household's three";
+    + `A housemate may claim their own when the household has room: ${now}`;
 }
 
 /** The cap's hint, naming both laws. Keeps "capped at N per household", which the door's falsifiers read. */

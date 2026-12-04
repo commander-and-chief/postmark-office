@@ -181,10 +181,17 @@ export async function houseFactsNow({ env = process.env, townClone = null } = {}
 export function parcelRoomNoteOf({ kind, amending = false, held, fact, engine, by = null, own = [] }) {
   if (kind !== "parcel" || amending) return null;            // an amend moves a parcel, it adds none
   const mine = (Array.isArray(own) ? own : []).filter((s) => typeof s === "string" && s);
-  if (mine.length) return {
-    held: Number.isInteger(held) ? held : mine.length, holds: mine[0],
-    note: `${onePerResidentDefect(engine)}: ${onePerResidentHint(mine[0])}. Your claim is written, and the next crossing applies that limit to it.`,
-  };
+  if (mine.length) {
+    // The room the housemate clause speaks of: the engine's own law over the facts, only when they were READ
+    // (`fact` null is unread, never "three"; an undefined fact is a read house with no row, as the room note below treats it).
+    const readable = fact !== null && Number.isInteger(held) && typeof engine?.parcelRoomOf === "function";
+    const room = readable ? engine.parcelRoomOf(fact ?? undefined) : null;
+    return {
+      held: Number.isInteger(held) ? held : mine.length, holds: mine[0],
+      note: `${onePerResidentDefect(engine)}: ${onePerResidentHint(mine[0], Number.isInteger(room) ? { held, room } : null)}. Your claim is written, and the next crossing applies that limit to it.`,
+    };
+  }
+  if (fact === null) return null;                            // unread facts: the room note says nothing it cannot read
   if (typeof engine?.parcelRoomOf !== "function" || typeof engine?.parcelCapRefusal !== "function") return null;
   const room = engine.parcelRoomOf(fact ?? undefined);
   if (!Number.isInteger(held) || held < room) return null;   // it fits

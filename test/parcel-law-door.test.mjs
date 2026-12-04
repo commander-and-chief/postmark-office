@@ -47,6 +47,11 @@ test("the sentence is Darko's and names its law; an old clone falls back to the 
 test("the hints: the cap names both laws and keeps the phrase the door's falsifiers read; the per-resident hint names the parcel held", () => {
   assert.match(capHint(3, "2026-07-30"), /capped at 3 per household, one per resident \(the-town\/claim-cap, ruled 2026-07-30/);
   assert.match(onePerResidentHint("ash/the-roost-parcel"), /^you hold ash\/the-roost-parcel — to move your ground, amend that parcel/);
+  // POS-1355: the housemate clause is conditional on room, never "within the household's three"
+  assert.match(onePerResidentHint("a/b", { held: 1, room: 1 }), /A housemate may claim their own when the household has room: it has no room now \(it holds 1 and has room for 1\)$/);
+  assert.match(onePerResidentHint("a/b", { held: 1, room: 3 }), /when the household has room: it has room now \(it holds 1 and has room for 3\)$/);
+  assert.match(onePerResidentHint("a/b"), /when the household has room: whether it has room now could not be read here$/, "unread: no number");
+  assert.doesNotMatch(onePerResidentHint("a/b"), /three|\d/, "an unread room is never guessed");
 });
 
 test("a resident's parcels are their own, never a housemate's, and never the one being written", () => {
