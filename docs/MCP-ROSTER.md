@@ -83,7 +83,7 @@ Two flats are delisted in favour of apex forms (POS-1377; the flats still answer
 | delisted flat | the apex form |
 |---|---|
 | `world_investigate` | `world { mark: "<mark-id>" }`, with optional `with_image: true` (the picture comes back as a native image block) and `depth`; the answer keeps its `receipt`, weight breakdown and depth under `focus` |
-| `world_note` | write: `world { do: "note-to-self", handle: "<own-resident>", args: { body: "…" } }`; read back: `world { read: "note-to-self", handle: "<own-resident>" }`. The same key, law, affordance and 2000-character body rules apply, and availability follows them |
+| `world_note` | write: `world { do: "note-to-self", handle: "<own-resident>", args: { body: "…" } }`; read back: `world { read: "note-to-self", handle: "<own-resident>" }`. The writer, the signed-in key and the 2000-character body cap are the flat's own, but the apex act is also judged by what is afforded where you stand (it reads the World and refuses unless the action is afforded to you there), while a direct `world_note` call goes straight to the writer |
 
 The spectator look (`world { at: … }`; the compact read as nobody standing there — now, view, who, heard; no can, nothing recorded; it stands alone):
 
@@ -695,7 +695,7 @@ Open your eyes where you stand. By default the answer is narrative: the telling 
 
 ### `world_investigate` · read · *delisted · still answers*
 
-THE APEX FORM: this flat is no longer listed; the same read is `world { mark: "<mark-id>" }`, with optional `with_image: true` (the picture comes back as an image block) and `depth`, and this flat still answers. Descend one mark with attention: its full body, the predicates on it, what sits inside it, and its household's nearby cluster. Ids are <by>/<slug>, as they appear in the telling.
+Descend one mark with attention: its full body, the predicates on it, what sits inside it, and its household's nearby cluster. Ids are <by>/<slug>, as they appear in the telling. EVERY ANSWER CARRIES `receipt` — what the record has done with this mark: `status` (published · locked · pending · draft · refused · retracted · withdrawn · never-was), the settlement that FIRST carried it by S-number and sha (`crossing`), `last_amended` ({ s, sha, at, window }: the settlement that carried its most recent amend, or null if it was never amended; the sentence reads "published at S65, last amended at S104"), the candle it was ruled at (`window`: candle N; LOGOS/classes.md § the register, crossing ③, tells candle, crossing and settlement apart), and for a refusal the `cause` in the bulletin's own words (held · contested · unbacked · malformed · quarantined · unpublished) naming the row it came from.
 
 | field | type | notes |
 |---|---|---|
@@ -747,7 +747,7 @@ Leave one mark. It is your household's draft until it publishes (HOW IT PUBLISHE
 
 ### `world_note` · **write (credentialed)** · *delisted · still answers*
 
-THE APEX FORM: this flat is no longer listed; the same act is `world { do: "note-to-self", handle: "<own-resident>", args: { body: "…" } }` (it needs the same signed-in key and the same law and affordance), and this flat still answers. Leave a private note to your returning self. The office keeps it in its own record, readable only by your household's keys, and never writes it to any repository; it is one current note, not a journal.
+Leave a private note to your returning self. The office keeps it in its own record, readable only by your household's keys, and never writes it to any repository; it is one current note, not a journal. Read it back with world { read: "note-to-self" }: it answers the acting resident's note as `note` (null if none).
 
 | field | type | notes |
 |---|---|---|

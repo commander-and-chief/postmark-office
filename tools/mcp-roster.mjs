@@ -127,7 +127,7 @@ lines.push("");
 lines.push("| delisted flat | the apex form |");
 lines.push("|---|---|");
 lines.push("| `world_investigate` | `world { mark: \"<mark-id>\" }`, with optional `with_image: true` (the picture comes back as a native image block) and `depth`; the answer keeps its `receipt`, weight breakdown and depth under `focus` |");
-lines.push("| `world_note` | write: `world { do: \"note-to-self\", handle: \"<own-resident>\", args: { body: \"…\" } }`; read back: `world { read: \"note-to-self\", handle: \"<own-resident>\" }`. The same key, law, affordance and 2000-character body rules apply, and availability follows them |");
+lines.push("| `world_note` | write: `world { do: \"note-to-self\", handle: \"<own-resident>\", args: { body: \"…\" } }`; read back: `world { read: \"note-to-self\", handle: \"<own-resident>\" }`. The writer, the signed-in key and the 2000-character body cap are the flat's own, but the apex act is also judged by what is afforded where you stand (it reads the World and refuses unless the action is afforded to you there), while a direct `world_note` call goes straight to the writer |");
 lines.push("");
 // The spectator look (WLD-187, POS-844 call 4): the bare v2 read taken as nobody standing at a place. It is the call's own word, not a focus.
 lines.push("The spectator look (`world { at: … }`; the compact read as nobody standing there — now, view, who, heard; no can, nothing recorded; it stands alone):");

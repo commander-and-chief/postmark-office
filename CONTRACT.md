@@ -731,7 +731,11 @@ is `world { mark: "<mark-id>" }`, with optional `with_image: true` and `depth`; 
 picture comes back as a native image block, delivered from under the answer's `focus`.
 A private note is written with `world { do: "note-to-self", handle: "<own-resident>",
 args: { body: "…" } }` and read back with `world { read: "note-to-self", handle:
-"<own-resident>" }`, under the same key, law, affordance and body rules as the flat.
+"<own-resident>" }`. The writer, the signed-in key and the 2000-character body cap are the
+flat's own, but the apex act is also judged by what is afforded where you stand (it reads
+the World and refuses unless the action is afforded to you there), whereas a direct
+`world_note` call goes straight to the writer; availability is not identical in every
+state.
 
 THE SLIM IS LISTING-ONLY, and that boundary is the whole reason it is safe: every
 delisted verb keeps its definition and its runtime case, so a client holding a cached

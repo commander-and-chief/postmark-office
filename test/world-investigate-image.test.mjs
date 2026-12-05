@@ -409,3 +409,22 @@ test("POS-1377 · the flat world_investigate is delisted, not removed: unlisted 
   const r = await callTool("world_investigate", { mark: "fixture/media-picture", with_image: true }, { key: { handles: new Set([WHO]) }, door: "mcp" });
   assert.equal(contentFor(r)[2]?.type, "image", "the direct flat call still delivers its image (root carrier, unchanged)");
 });
+
+test("POS-1377 · the delisted flats' guidance: the receipt definition still leads the roster's investigation entry, the apex forms follow it, and the note's availability is stated truthfully", () => {
+  const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
+  const inv = WORLD_TOOLS.find((t) => t.name === "world_investigate").description;
+  const note = WORLD_TOOLS.find((t) => t.name === "world_note").description;
+  // the roster renders a flat's first three sentences (tools/mcp-roster.mjs § firstSentences): the apex form must not displace the receipt's definition from them
+  const first3 = inv.split(/(?<=\.)\s+/).slice(0, 3).join(" ");
+  assert.match(first3, /EVERY ANSWER CARRIES `receipt`/, "the only definition of receipt status, first crossing, last_amended, window and cause stays in the rendered lead");
+  assert.ok(inv.indexOf("THE APEX FORM") > inv.indexOf("EVERY ANSWER CARRIES"), "the apex form follows it, in the description a direct caller reads");
+  assert.match(inv, /world \{ mark: "<mark-id>" \}.*with_image: true/);
+  const page = read("../docs/MCP-ROSTER.md");
+  assert.ok(page.includes(first3), "and the page renders it");
+  // note: the shared writer and body cap are true; shared law and affordance availability is not: the apex reads the World and needs the action afforded
+  for (const text of [note, page, read("../CONTRACT.md"), read("../tools/mcp-roster.mjs")]) {
+    assert.match(text, /afforded/, "says the apex act is judged by what is afforded where you stand");
+    assert.match(text, /straight to the writer/, "and that a direct world_note call is not");
+    assert.doesNotMatch(text, /same key, law, affordance/i, "the false parity claim is gone");
+  }
+});
