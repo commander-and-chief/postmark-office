@@ -42,7 +42,7 @@ sudo bash deploy/uat/stubs.sh main settlement/S<N>     # bare stubs for town, wo
 #   the env files from env/*.template (root:root 0600), and /etc/postmark-uat-aws.env from Darko's key
 #   the frozen release into /srv/postmark-office, as uat. The FIRST time:
 #     sudo -u uat sh -c 'curl -sL https://github.com/postmark-town/postmark-office/archive/<sha>.tar.gz | tar -xz --strip-components=1 -C /srv/postmark-office && cd /srv/postmark-office && PATH=/usr/bin:/bin npm ci'
-#   after that: deploy/dev-office-carry.sh with BOX=town-rig DEV_ROOT=/srv/postmark-office DEV_SERVICE=postmark-office DEV_PORT=4380
+#   after that: the carry below ("Carrying a release after the first time"), never dev-office-carry.sh's own deploy step
 #   then /srv/postmark-office/release.json (as uat), naming the tag and sha carried: /release reads it, and the hydrate
 #   takes as_of_office from it (the tree has no .git), without which the world graph is never written to the store:
 #     {"tag":"release/<…>","sha":"<full sha>","deployed_at":"<now>","run":null}
@@ -56,6 +56,22 @@ sudo bash deploy/uat/tunnel.sh <the tunnel-token file> # the connector; the toke
 ```
 
 At each freeze: carry the frozen release, run `store-restore-scrub.sh` (a fresh scrubbed copy), and rerun `units.sh` (the unit files ride the release).
+
+### Carrying a release after the first time
+
+`deploy/dev-office-carry.sh` stages a release well, but its deploy step can't finish here, and that's by design. It deploys as `meepo` and refuses a tree it can't write. `DEPLOY.md` § The one-hand rule then says chown, never sudo, but UAT's tree is `uat`'s (every UAT unit runs as `uat`, and `units.sh` refuses otherwise), so that chown would break UAT. Carry it in four steps instead, from a workstation with the office clone:
+
+1. **Stage:** run the script with `BOX=town-rig DEV_ROOT=/srv/postmark-office DEV_SERVICE=postmark-office DEV_PORT=4380` and the release's ref. It archives the commit to a stage in `/tmp` on the box and writes the stage's `release.json`. Its deploy step then refuses, which is expected. The script writes `"target":"dev"` and a short sha, so rewrite the stage's `release.json` in UAT's shape before step 2: `"tag"`, the full `"sha"`, `"target":"uat"`, `"frozen":true`, and a `"run"` naming the issue. `/release` reads it, and the hydrate takes `as_of_office` from it.
+2. **Back up, then sync as `uat`:** tar the tree without `node_modules` into `/root/uat-carry/pre-<sha>/`, with the old `release.json` beside it. Then copy the stage in as `uat` the way the script would: the top-level files without delete, then each top-level directory with delete, skipping `telemetry`, `.github` and `.omc`:
+   ```
+   sudo -u uat rsync -a --exclude='/*/' <stage>/ /srv/postmark-office/
+   for d in <each top-level directory of the stage, less those three>; do sudo -u uat rsync -a --delete <stage>/$d/ /srv/postmark-office/$d/; done
+   ```
+   If `package-lock.json` changed since the last carry, run `npm ci --omit=dev` as `uat`, with `PATH=/usr/bin:/bin`.
+3. **Units:** rerun `sudo bash deploy/uat/units.sh` (without `--start`) whenever the release changed a file under `deploy/`.
+4. **Restart and read back:** `sudo systemctl restart postmark-office`, then confirm that `/release` names the tag and the full sha with target `uat`, that the service's start time moved, that `/town` answers 200, that the journal has no warnings, and that the next keep tick succeeds.
+
+A migration the release brings that UAT's store lacks goes in before step 4, by hand as its file's header says. `world2/tools/migrations-landed.mjs` reads it back.
 
 **On a box set up before CORE-165's ingest fix (2026-11-28), run `stubs.sh` once before `units.sh`.** `units.sh` alone points the blessed tag lookup at the stub while an existing ingest checkout still fetches its GitHub origin, and nothing refuses that pair; `stubs.sh` repoints the checkouts first.
 
