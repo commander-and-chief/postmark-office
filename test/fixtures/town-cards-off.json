@@ -469,7 +469,7 @@
      },
      "ends": {
       "type": "string",
-      "description": "class \"event\": an ISO instant after starts, at most 7 days later"
+      "description": "class \"event\": an ISO instant after starts, at most 31 days later"
      },
      "doors_open": {
       "type": "string",
@@ -663,7 +663,7 @@
      },
      "ends": {
       "type": "string",
-      "description": "class \"event\": an ISO instant after starts, at most 7 days later"
+      "description": "class \"event\": an ISO instant after starts, at most 31 days later"
      },
      "doors_open": {
       "type": "string",
@@ -893,8 +893,6 @@
  "listed": [
   "upload_media",
   "household",
-  "world_investigate",
-  "world_note",
   "world",
   "town",
   "doorstep"
