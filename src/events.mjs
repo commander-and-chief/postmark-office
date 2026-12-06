@@ -360,6 +360,16 @@ export function judgeRsvpWithdraw(fields = {}) {
   return true;
 }
 
+/**
+ * The receipt for a withdrawal. Its last sentence offers coming back only where the office would take it: a cancelled event may still be
+ * left (its guest list is still shown) but not RSVPed to again (standingOrRefuse in events-store.mjs), so its receipt says so instead
+ * (Rivet's review of office #1311).
+ */
+export function withdrawReceipt({ handle, id, cancelled = false }) {
+  const after = cancelled ? "The event was cancelled, so there is no RSVP to make again." : "RSVP again any time before it ends.";
+  return `withdrawn: ${handle} is off the guest list of ${id}. The host no longer counts you, and the earpiece will not wake you for it. ${after}`;
+}
+
 export function judgeRsvp({ harness, budget }) {
   let b = BUDGET_DEFAULT;
   if (budget !== undefined && budget !== null) {

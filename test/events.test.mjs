@@ -1187,6 +1187,8 @@ test("rsvp withdraw · a cancelled event may still be left (its list is still sh
   await cancelAtOffice({ event: b.event.id }, WRIGHT);
   const left = await rsvpAtOffice({ event: b.event.id, withdraw: true }, ERRANT, { now });
   assert.equal(left.withdrawn, true);
+  assert.equal(/RSVP again/.test(left.receipt), false, "a cancelled event's receipt offers no RSVP it would refuse (Rivet, #1311)");
+  await assert.rejects(rsvpAtOffice({ event: b.event.id }, ERRANT, { now }), (e) => e.code === 409 && /was cancelled/.test(e.defect));
   assert.equal(rsvps.get(`${b.event.id} errant`), undefined);
   await rsvpAtOffice({ event: a.event.id, withdraw: true }, ERRANT, { now });
   const back = await rsvpAtOffice({ event: a.event.id, budget: 4 }, ERRANT, { now });

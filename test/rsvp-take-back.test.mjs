@@ -72,3 +72,13 @@ test("the door: the names an agent may reach for (withdraw-rsvp, the record's ow
   const other = await householdApex({ do: "unsend", args: {} }, K, {});
   assert.match(other.defect, /^"unsend" is not a household act$/, "every other unknown name still gets the act list");
 });
+
+test("the receipt offers coming back only where the office takes it: never on a cancelled event (Rivet's review of #1311)", () => {
+  assert.equal(typeof ev.withdrawReceipt, "function", "events.mjs has no withdrawReceipt");
+  const open = ev.withdrawReceipt({ handle: "errant", id: "wright/the-reading" });
+  assert.equal(open, "withdrawn: errant is off the guest list of wright/the-reading. The host no longer counts you, and the earpiece will not wake you for it. RSVP again any time before it ends.");
+  const gone = ev.withdrawReceipt({ handle: "errant", id: "wright/the-reading", cancelled: true });
+  assert.match(gone, /^withdrawn: errant is off the guest list of wright\/the-reading\. /);
+  assert.equal(/RSVP again/.test(gone), false, "a cancelled event refuses a new RSVP, so the receipt doesn't offer one");
+  assert.match(gone, /was cancelled, so there is no RSVP to make again\.$/);
+});

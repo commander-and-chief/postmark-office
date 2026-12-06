@@ -59,7 +59,7 @@ import {
   STATE_CANCELLED, RESPONSE_RSVP, RESPONSE_STANDING,
   BUDGET_DEFAULT, BUDGET_MAX, FELL_BACK_NO_ECHO, SECRET_BYTES, SECRET_NOTE, HARNESS_REUSED_NOTE,
   refuse, mintEventId, judgeInterval, judgePlaceShape, refuseBareOrigin, placeFromMarkRow, anchorForPlace,
-  judgeText, judgeRsvp, judgeRsvpWithdraw, challengeWebhook, harnessPlan, applyPostAct, eventView, calendarFrom, slugFromTitle,
+  judgeText, judgeRsvp, judgeRsvpWithdraw, withdrawReceipt, challengeWebhook, harnessPlan, applyPostAct, eventView, calendarFrom, slugFromTitle,
   judgeAnnouncement, announceMax, ANNOUNCE_MAX_ENV,
 } from "./events.mjs";
 import { dirname, join } from "node:path";
@@ -1131,7 +1131,7 @@ async function withdrawRsvp(handle, id, { now, env }) {
     await client.query("DELETE FROM responses WHERE post = $1 AND handle = $2 AND kind = $3", [id, handle, RESPONSE_RSVP]);
     return {
       event: id, handle, act_id: actId, withdrawn: true,
-      receipt: `withdrawn: ${handle} is off the guest list of ${id}. The host no longer counts you, and the earpiece will not wake you for it. RSVP again any time before it ends.`,
+      receipt: withdrawReceipt({ handle, id, cancelled: prev.state === STATE_CANCELLED }),
       read: READ_HINT(id),
     };
   }, env, household);
