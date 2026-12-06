@@ -1265,6 +1265,14 @@ const BLOCKS_SENTENCE = ` The v2 blocks are readable too, each whole: ${BLOCK_NA
 // control — the same manner the `subverb`→`action` rename set. A string that
 // is not an object's JSON comes back unparsed and meets the caller's own type
 // check. Shared by `do:` and `read:` so the two modes cannot drift.
+export function parseEnvelope(args) {
+  let envelope = args.args;
+  if (typeof envelope === "string" && envelope.trim().startsWith("{")) {
+    try { envelope = JSON.parse(envelope); } catch { /* the type check answers */ }
+  }
+  return envelope;
+}
+
 /**
  * ONE ACTOR PER CALL (POS-1394): the refusal for a resident's act that names two DIFFERENT residents, one as `handle` beside `do` and one inside
  * `args`. Pure and exported so the boundary every act shares is testable without standing a fixture where each act is afforded. `null` when the call
@@ -1279,14 +1287,6 @@ export function twoResidentsRefusal({ action, args = {}, envelope = null, actor 
   return bounce(422, `this call names two different residents: "${top}" beside do and "${inner}" inside args`,
     `an act has one actor, named once, as handle beside do and outside args — world { do: "${action}", handle: "${top}" (or "${inner}"), args: { … } }, with no handle inside args. Nothing was done.`,
     { handles: [top, inner] });
-}
-
-export function parseEnvelope(args) {
-  let envelope = args.args;
-  if (typeof envelope === "string" && envelope.trim().startsWith("{")) {
-    try { envelope = JSON.parse(envelope); } catch { /* the type check answers */ }
-  }
-  return envelope;
 }
 
 // ── reading the store ───────────────────────────────────────────────────────
@@ -3252,6 +3252,11 @@ export async function dispatchCreatureVerb(action, args, key, { kept = null, doo
     ...(action === SPEAK_FOR ? ["resident", "text", "tempts"] : [])]);
   const unknown = Object.keys(envelope ?? {}).filter((k) => !(k in declared) && !doorOwn.has(k));
   if (unknown.length) return bounce(422, `world_creature does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
+  // ONE ACTOR PER CALL (POS-1394): this early route flattens the envelope over the top level just as the ordinary path does, so the same refusal
+  // applies here, after the checks above and before the merge, the retry key and the door. (apexDo has already refused a human-companioned act before
+  // it comes here, so no actor is passed.) It does not orient first; the ordinary path's own guard is untouched.
+  const twoResidents = twoResidentsRefusal({ action, args, envelope });
+  if (twoResidents) return twoResidents;
   const { do: _d, telling: _t, args: _e, read_shape: _s, ...rest } = args;
   const fields = envelope && typeof envelope === "object" ? { ...rest, ...envelope } : { ...rest };
   const done = { did: action, via: "in sight", from: "the-town/creature", dispatched_to: "world_creature" };

@@ -140,7 +140,7 @@ const { SCHEMA } = await import("../src/world-store.mjs");
 }
 const W = await import("./helpers/world-rows.mjs");
 W.publishWorld(join(repo, "apex-world.db"));
-const { worldApex, __setActLookCallerForTest, __actLookReadForTest, __setWalkHandlerForTest, twoResidentsRefusal } = await import("../src/world-apex.mjs");
+const { worldApex, __setActLookCallerForTest, __actLookReadForTest, __setWalkHandlerForTest, twoResidentsRefusal, dispatchCreatureVerb } = await import("../src/world-apex.mjs");
 const { workerCallable } = await import("../src/read-workers.mjs");
 process.env.WORLD_APEX = "1";
 after(() => { delete process.env.WORLD_APEX; __setActLookCallerForTest(null); });
@@ -445,6 +445,23 @@ test("POS-1394 · the refusal is at the shared act boundary: say, take, give and
   }
 });
 
+test("POS-1394 · the early creature dispatcher uses the same refusal: two residents named is the named 422 with zero door calls; the same resident at both levels still calls the door once", async () => {
+  // dispatchCreatureVerb's own injected `door` seam (no live creature call, no fixture): it flattens the envelope over the top level like the ordinary path
+  const calls = [];
+  const door = async (fields, k) => { calls.push({ fields: structuredClone(fields), key: k }); return { ok: true, acted_by: fields.handle }; };
+  const refused = await dispatchCreatureVerb("shoo", { do: "shoo", handle: "beta", args: { handle: "gamma", creature: "wolf-1" } }, KEY_TWO, { door });
+  assert.equal(calls.length, 0, "the door was never called");
+  assert.equal(refused.code, 422, JSON.stringify(refused).slice(0, 300));
+  assert.match(refused.defect, TWO);
+  assert.match(refused.hint, /handle beside do and outside args/);
+  assert.deepEqual(refused.handles, ["beta", "gamma"]);
+  const same = await dispatchCreatureVerb("shoo", { do: "shoo", handle: "beta", args: { handle: "beta", creature: "wolf-1" } }, KEY_TWO, { door });
+  assert.equal(calls.length, 1, `the same resident reaches the door once: ${JSON.stringify(same).slice(0, 200)}`);
+  assert.equal(calls[0].fields.handle, "beta");
+  assert.equal(calls[0].fields.act, "shoo");
+  assert.ok(!same.error);
+});
+
 test("POS-1394 · CONTROLS: the same resident in both places is not refused and reaches the dispatcher as that resident; top-level only and nested only are as before", async () => {
   const same = await walkSeen({ do: "walk", handle: "beta", args: { handle: "beta", x: 40010, y: 40020 } }, KEY_TWO);
   assert.equal(same.got.length, 1, `the walk door was called once: ${JSON.stringify(same.out).slice(0, 200)}`);
@@ -453,7 +470,7 @@ test("POS-1394 · CONTROLS: the same resident in both places is not refused and 
   assert.ok(!same.out.error && same.out.did === "walk");
   // the spelling is trimmed, not re-cased: the same resident with stray space is the same resident
   const spaced = await walkSeen({ do: "walk", handle: "beta", args: { handle: " beta ", x: 1, y: 2 } }, KEY_TWO);
-  assert.ok(!spaced.out.error || !TWO.test(spaced.out.defect ?? ""), "padding does not make a second resident");
+  assert.doesNotMatch(String(spaced.out.defect ?? ""), /this call names two different residents/, "padding does not make a second resident: no conflict refusal of any pair");
   // top-level only: already pinned above (the allowed handle beside do). Nested only, on a two-resident key: the existing refusal and its hint, unchanged
   const nestedOnly = await control({ do: "walk", args: { handle: "beta", x: 1, y: 2 } }, KEY_TWO);
   assert.equal(nestedOnly.out.defect, "which resident are you standing as?");
