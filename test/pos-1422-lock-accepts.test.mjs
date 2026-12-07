@@ -202,7 +202,7 @@ test("POS-1422 · named-making carries the same field through the same helper: a
   const made = await owner(async (c) => (await c.query("SELECT payload FROM acts WHERE action = 'make' AND object = $1", ["sbx-vermillion/named-lock"])).rows);
   assert.equal(made.length, 1);
   assert.deepEqual(made[0].payload.made.accepts, [KEY_ID], "the named record retained its exact list");
-  assert.equal(made[0].payload.made.holder, true);
+  assert.equal(made[0].payload.made.holder, "true", "the train writes the word (POS-1260); on main this was the Boolean true");
   assert.equal(made[0].payload.made.capacity, 4);
   assert.match(String(JSON.stringify(await worldApex({ do: "leave-mark", args: named({ accepts: "x" }) }, KEY))), /accepts is a list of mark ids/);
 });
