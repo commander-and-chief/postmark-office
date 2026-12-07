@@ -174,8 +174,9 @@ test("POS-1422 · accepts is judged as a list: not a string, not an empty list, 
 
 test("POS-1422 · the holder and sovereign checks are kept: accepts on a non-holder, and on a class whose accepts is the town's, are refused", { skip }, async () => {
   await seed();
-  assert.match(await sentence(lock({ holder: false })), /capacity, open and accepts belong to a holder/);
-  assert.match(await sentence(lock({ holder: undefined, capacity: undefined, open: undefined })), /capacity, open and accepts belong to a holder/);
+  assert.match(await sentence(lock({ holder: false, capacity: undefined, open: undefined })), /accepts belongs to a holder/);
+  assert.match(await sentence(lock({ holder: undefined, capacity: undefined, open: undefined })), /accepts belongs to a holder/);
+  assert.match(await sentence(lock({ holder: false })), /capacity and open belong to a holder/, "the existing sentence for capacity and open is unchanged");
   assert.match(await sentence(lock({ kind: "sealed-vault", holder: undefined, capacity: undefined, open: undefined })), /accepts is the town's on a sealed-vault/);
   assert.match(await sentence(lock({ kind: "bounty", ask: "a thing", reward: 1 })), /belong to a thing/, "a class that is no thing still refuses a holder's word");
 });
