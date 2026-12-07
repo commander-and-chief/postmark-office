@@ -215,8 +215,10 @@ export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) 
       out.capacity = whole(payload.capacity);
     } else if (f === "accepts") {
       const a = payload.accepts;
-      if (!Array.isArray(a) || a.length === 0 || !a.every((x) => typeof x === "string" && x.trim() !== "" && x === x.trim()))
-        throw bounce(422, "accepts is a list of mark ids", `got ${JSON.stringify(a)}: send a non-empty array of id strings, like ["<by>/<slug>"], or leave accepts off to take whatever its room allows`);
+      // the law's own list reader (holding-law § idList) takes an array of non-empty strings, and [] is its existing empty allow-list (a lock
+      // that takes nothing in), a different policy from an absent accepts (whatever its room allows): [] is kept, never dropped or refused
+      if (!Array.isArray(a) || !a.every((x) => typeof x === "string" && x !== ""))
+        throw bounce(422, "accepts is a list of mark ids", `got ${JSON.stringify(a)}: send an array of id strings, like ["<by>/<slug>"], or leave accepts off to take whatever its room allows`);
       out.accepts = [...a];
     } else {
       if (truth(payload[f]) == null) throw bounce(422, `${f} is true or false`, `got ${JSON.stringify(payload[f])}`);

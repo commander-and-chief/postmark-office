@@ -5744,6 +5744,9 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // constitution property is the town's, and no instance writes it (classes.md §
   // What an instance writes). An own capacity outside its bounds is refused with
   // the holding law's own sentence (holding-law § holdingOf), never clamped.
+  // the legacy chest path takes no holder words of this door's (its fields are its own, above): a sent `accepts` is refused, never silently dropped
+  if (klass === "chest" && payload.accepts !== undefined)
+    throw bounce(422, "accepts belongs to a thing", "a chest's holding is its own fields (capacity, welcome, portable); a lock that keeps an accepts list is a thing with holder: true. Nothing was made.");
   const holderFields = klass === "chest" ? null
     : (await import("./kind-holding.mjs")).holderWordOf({ payload, klass, classProperty, extendsOf: classExtendsOf() });
   // A CLASS'S OWN PROPERTIES, BY NAME (POS-1035, WLD-173's office half; event-sparks.mjs § carriedProperties). Only a class whose
