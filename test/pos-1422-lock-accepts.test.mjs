@@ -150,9 +150,9 @@ test("POS-1422 · THE FALSIFIER · a household makes a lock through the door on 
   const rec = await persisted(id);
   assert.ok(rec, "the lock stands in the owner's live layer");
   assert.deepEqual(rec.accepts, [KEY_ID], "the exact list, as persisted and read back");
-  assert.equal(rec.holder, true, "holder unchanged");
+  assert.equal(rec.holder, "true", "holder unchanged (the train persists the word, POS-1260; on main this was the Boolean true)");
   assert.equal(rec.capacity, 4, "capacity unchanged");
-  assert.equal(rec.open, false, "open unchanged");
+  assert.equal(rec.open, "false", "open unchanged (the word, POS-1260)");
   assert.equal(rec.kind, "thing");
   assert.equal(rec.body, "A lock that keeps only its key.");
   assert.deepEqual(rec.at, { x: 1012, y: 12 });
