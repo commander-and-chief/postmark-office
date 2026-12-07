@@ -83,7 +83,8 @@ const STANDS_SQL = `NOT EXISTS (SELECT 1 FROM household_pins p
  * complete": a berth, a parked request or a household's registry row has no such row and is not admitted.
  *
  * Answers `{ at, road }` (`at` is ISO, or null for a backfilled row whose commit the copy did not hold), `false` when the store was asked
- * and holds no standing row for the handle, and `null` when the office is not pointed at a store (nothing was asked). Unlike `ashoreOf`,
+ * and holds no standing row for the handle, and `null` when the office is not pointed at a store (nothing was asked; callers read it as "not admitted", and on the public resident route such an
+ * office is already refused 503 at the town-index guard, before this runs, so null is no 404 choice there). Unlike `ashoreOf`,
  * a store that cannot be read THROWS: the door must answer 5xx there, never "never admitted".
  */
 export async function admittedRecord(handle, env = process.env) {

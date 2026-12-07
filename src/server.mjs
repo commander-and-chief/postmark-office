@@ -697,7 +697,7 @@ async function admittedCard(who) {
     handle: who,
     admitted_at: rec.at,
     admitted_via: rec.road,
-    card_note: "this resident is admitted and the town index has not caught up, so this is the thin card: the full card (address, mail, marks) reads here once the index has them, usually within minutes",
+    card_note: "this resident is admitted and the town index has not caught up, so this is the thin card: the full card (address, mail, marks) reads here once the index has them",
   };
 }
 
