@@ -186,7 +186,7 @@ export function portableMark(mark, classProperty) {
 }
 
 /** The fields a holder's maker may send at the leave door; `holderWordOf` reads them. */
-export const HOLDER_FIELDS = Object.freeze(["holder", "capacity", "open", "portable"]);
+export const HOLDER_FIELDS = Object.freeze(["holder", "capacity", "open", "portable", "accepts"]);
 
 /**
  * THE HOLDER'S OWN WORD AT THE LEAVE DOOR (LOGOS v2, O2; review-610 S8; ruled
@@ -197,7 +197,9 @@ export const HOLDER_FIELDS = Object.freeze(["holder", "capacity", "open", "porta
  * sovereign: a constitution property is the town's, and no instance writes it
  * (classes.md § What an instance writes). An own capacity outside its bounds is
  * refused with the holding law's own sentence (holding-law § holdingOf), never
- * clamped. Returns the fields the record carries, or null when none were sent.
+ * clamped. `accepts` (POS-1422) is the ids a holder takes in, sovereign on thing (the-town/thing-accepts), a list of
+ * mark-id strings and nothing else: judged as a list here, never coerced and never routed through `properties`.
+ * Returns the fields the record carries, or null when none were sent.
  */
 export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) {
   const sent = HOLDER_FIELDS.filter((f) => payload[f] !== undefined);
@@ -211,6 +213,11 @@ export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) 
     if (f === "capacity") {
       if (whole(payload.capacity) == null) throw bounce(422, "capacity is a whole number", `got ${JSON.stringify(payload.capacity)}`);
       out.capacity = whole(payload.capacity);
+    } else if (f === "accepts") {
+      const a = payload.accepts;
+      if (!Array.isArray(a) || a.length === 0 || !a.every((x) => typeof x === "string" && x.trim() !== "" && x === x.trim()))
+        throw bounce(422, "accepts is a list of mark ids", `got ${JSON.stringify(a)}: send a non-empty array of id strings, like ["<by>/<slug>"], or leave accepts off to take whatever its room allows`);
+      out.accepts = [...a];
     } else {
       if (truth(payload[f]) == null) throw bounce(422, `${f} is true or false`, `got ${JSON.stringify(payload[f])}`);
       out[f] = truth(payload[f]);
@@ -218,8 +225,8 @@ export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) 
   }
   const law = holdingOf({ mark: out, className: klass, classProperty });
   if (law.capacity_refused) throw bounce(422, law.capacity_refused, `leave capacity off for its class's ${holdingOf({ className: klass, classProperty }).capacity ?? "default"}`);
-  if ((out.capacity !== undefined || out.open !== undefined) && !law.holder)
-    throw bounce(422, "capacity and open belong to a holder", "add holder: true, or leave them off: a thing holds nothing unless its maker says so");
+  if ((out.capacity !== undefined || out.open !== undefined || out.accepts !== undefined) && !law.holder)
+    throw bounce(422, "capacity, open and accepts belong to a holder", "add holder: true, or leave them off: a thing holds nothing unless its maker says so");
   return out;
 }
 
