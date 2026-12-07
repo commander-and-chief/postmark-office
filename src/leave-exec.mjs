@@ -372,8 +372,24 @@ async function main() {
     try { law = await import(pathToFileURL(join(CLONE, "tools", "door-law.mjs")).href); } catch { law = null; }
     kept = keptDoorFields(p, priorRec, { law });
   }
+  // CARRY (postmark#5105; Darko 2026-12-02; the clear shape, POS-1322; amend-carry.mjs is the rule, shared with the
+  // journal door): an amend keeps every authored field of the prior mark.md it does not send, and drops a field only
+  // when `clear` names it. A prior file that cannot be read refuses: applied anyway, it is the whole-mark replace.
+  let carriedWords = {};
+  let declared = { ...p };
+  if (amending) {
+    const { carryAmendment, keptAnswer, DOOR_PROTECTED } = await import("./amend-carry.mjs");
+    const carried = carryAmendment({ sent: declared, earlier: recordTextOf(oldRecord), clear: p.clear, protectedKeys: DOOR_PROTECTED });
+    if (carried.refusal) return err(carried.refusal.code, carried.refusal.defect, carried.refusal.hint);
+    declared = carried.declaration;
+    carriedWords = keptAnswer(carried.kept);
+  } else if (p.clear !== undefined) {
+    return err(422, "clear is for an amend", "clear removes a field from a mark you are amending: send it with amend: true, or leave it off");
+  }
   // a new description writes `kind: predicate` (W2's rename, WLD-73 G10); the parent check above reads either form
-  const fileRec = { ...p, ...kept, kind: recordKindOf(p.kind) };
+  // Carry's declaration wins; POS-1238's kept entry and door fields fill only what Carry did not carry (the journal door
+  // runs Carry first and the keep after it, so both lanes write the same record).
+  const fileRec = { ...kept, ...declared, kind: recordKindOf(p.kind) };
   if (relativeTree) {
     const origin = frameOrigin();
     if (origin) {
@@ -400,7 +416,7 @@ async function main() {
   // mark.md's authored frontmatter and body against what `record` keeps. Unreadable prior text is `null`, not [].
   const priorRecord = amending ? recordTextOf(oldRecord) : null;
   const lossWords = amending
-    ? amendmentLossAnswer(priorRecord ? lossOf([priorRecord], { ...fileRec, body: p.body }) : null)
+    ? { ...amendmentLossAnswer(priorRecord ? lossOf([priorRecord], { ...fileRec, body: p.body }) : null), ...carriedWords }
     : {};
 
   // ── PREVIEW (founder-ruled 2026-09-14, postmark#2692): every guard above has
