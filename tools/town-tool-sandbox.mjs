@@ -101,16 +101,17 @@
 //
 // Built-ins, and from this tree only src/town-tool.mjs (POS-994: the loader that
 // checks verify and quests against the pins). Under /srv the sandbox sees this
-// file, the clone, and the three read-only paths that check needs:
-// src/town-tool.mjs, src/stamp-verify-pinned.mjs and src/town-pins
-// (deploy/postmark-town-tool@.service).
+// file, the clone, the crossing's snapshot read-only (POS-1320), and the three
+// read-only paths that check needs: src/town-tool.mjs, src/stamp-verify-pinned.mjs
+// and src/town-pins (deploy/postmark-town-tool@.service). The client alone loads
+// tools/stamp-verify-owed.mjs, lazily, for its pure owed classifier; serve never does.
 
 import { createConnection, Socket } from "node:net";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPinStop, townToolArgv } from "../src/town-tool.mjs"; // POS-994: verify and quests run the pinned copies
 
@@ -122,11 +123,20 @@ const REPORT_SLOT = "\0report";
 // copy and closure against the pins (and runs the verifier with the pinned public key);
 // a pin stop there runs nothing and answers stage "pin", which the client exits 3 on.
 // The ferry is no pinned module and runs the clone's own, keyless, as it was.
+// POS-1320 (Wright's settlement of 2026-12-08 03:25Z, on this sandbox's POS-994 shape): the crossing's verifies run with the town's
+// lock released, on a SNAPSHOT the ferry cuts under the lock from one commit (tools/ferry-snapshot.mjs: the verifier's measured
+// inputs and its pinned closure, nothing else from the clone). `verify-snapshot` is the same pinned verifier, run in that snapshot,
+// which the unit binds read-only (deploy/postmark-town-tool@.service): the one job that is not served the clone, and the only job
+// the snapshot is served to. Everything else about the sandbox is as installed: the same unit, the same scrubbed environment
+// (PATH, HOME and TOWN_TZ), no network, the private users and the /etc allowlist. It may change nothing in the snapshot.
 export const TOOLS = {
   ferry: { argv: ["tools/ferry.mjs", "--no-git", "--report", REPORT_SLOT], writes: ["WHITE_PAGES/"] },
   verify: { pinned: "stamp-verify.mjs", args: [], writes: [] },
   quests: { pinned: "quest-progress.mjs", args: ["--snapshot"], writes: ["TOWN_BULLETIN/quests.md"] },
+  "verify-snapshot": { pinned: "stamp-verify.mjs", args: [], writes: [], snapshot: true },
 };
+/** The snapshot a sandbox serves when its unit names none: the crossing's, beside the clone (deploy/ferry-crossing.sh § SNAPROOT). */
+export const defaultSnapshot = (clone) => join(dirname(clone), "crossing-snapshot", "tree");
 /** The clone's directories the sandbox can write (deploy/postmark-town-tool@.service's BindPaths). */
 export const WRITABLE = ["WHITE_PAGES", "TOWN_BULLETIN"];
 /** The one environment value a tool is given, from the client's own environment. */
@@ -154,11 +164,17 @@ function readAll(stream) {
   });
 }
 
-/** The request, checked against this sandbox's own clone, or a throw naming what is wrong. */
-export function checkRequest(req, ownClone) {
+/**
+ * The request, checked against this sandbox's own clone (and, for the one snapshot job, its own snapshot), or a throw naming
+ * what is wrong. A clone job is never served the snapshot, and the snapshot job never the clone.
+ */
+export function checkRequest(req, ownClone, ownSnapshot = null) {
   if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("no request");
   if (!Object.hasOwn(TOOLS, req.tool)) throw new Error(`no such tool: ${JSON.stringify(req.tool)?.slice(0, 40)}`);
-  if (req.clone !== ownClone) throw new Error(`this sandbox serves the clone at ${ownClone}, not ${JSON.stringify(req.clone)?.slice(0, 200)}`);
+  if (TOOLS[req.tool].snapshot) {
+    if (!ownSnapshot) throw new Error("this sandbox holds no crossing snapshot");
+    if (req.clone !== ownSnapshot) throw new Error(`this sandbox serves the snapshot at ${ownSnapshot}, not ${JSON.stringify(req.clone)?.slice(0, 200)}`);
+  } else if (req.clone !== ownClone) throw new Error(`this sandbox serves the clone at ${ownClone}, not ${JSON.stringify(req.clone)?.slice(0, 200)}`);
   const env = req.env ?? {};
   if (typeof env !== "object" || Array.isArray(env)) throw new Error("env is not an object");
   for (const [k, v] of Object.entries(env)) {
@@ -228,21 +244,25 @@ export function killStragglers({ required = false, list = null, signal = (pid, s
 }
 
 /** The sandbox's half: one request on fd 0, one answer on fd 1. Logs go to stderr (the journal). */
-export async function serve(cloneArg, { inUnit = false } = {}) {
+export async function serve(cloneArg, { inUnit = false, snapshotArg = null } = {}) {
   const input = new Socket({ fd: 0, readable: true, writable: false, allowHalfOpen: true });
   let answer;
   let dir = null;
   try {
     const ownClone = realpathSync(cloneArg);
-    const { tool, env } = checkRequest(JSON.parse((await readAll(input)).toString("utf8")), ownClone);
+    // POS-1320: the crossing's snapshot, when the unit binds one (its absence refuses the snapshot job alone)
+    let ownSnapshot = null;
+    try { ownSnapshot = realpathSync(snapshotArg ?? defaultSnapshot(ownClone)); } catch { /* no snapshot this instance */ }
+    const { tool, env } = checkRequest(JSON.parse((await readAll(input)).toString("utf8")), ownClone, ownSnapshot);
+    const root = TOOLS[tool].snapshot ? ownSnapshot : ownClone;
     dir = mkdtempSync(join(tmpdir(), "town-tool-"));
     const report = join(dir, "report.json");
     // a pin stop throws here, before anything runs, and is answered below as stage "pin"
     const argv = TOOLS[tool].pinned
-      ? townToolArgv(ownClone, TOOLS[tool].pinned, TOOLS[tool].args)
+      ? townToolArgv(root, TOOLS[tool].pinned, TOOLS[tool].args)
       : TOOLS[tool].argv.map((a) => (a === REPORT_SLOT ? report : a));
     const r = spawnSync(process.execPath, argv, {
-      cwd: ownClone, env: { PATH: "/usr/bin:/bin", HOME: dir, ...env }, stdio: ["ignore", "pipe", "pipe"],
+      cwd: root, env: { PATH: "/usr/bin:/bin", HOME: dir, ...env }, stdio: ["ignore", "pipe", "pipe"],
       timeout: STEP_MS, killSignal: "SIGKILL", maxBuffer: MAX_OUTPUT,
     });
     const exit = r.status ?? 1;
@@ -344,12 +364,15 @@ export function changedBetween(before, after) {
  * Run `tool` in the sandbox against `clone`, pass its output through, and check
  * the clone after it. Resolves `{ code, report }`: code 0 green, 1 a refusal.
  */
-export async function runTool(tool, clone, { socketPath = process.env.TOWN_TOOL_SOCKET || SOCKET, env = process.env } = {}) {
+export async function runTool(tool, clone, { socketPath = process.env.TOWN_TOOL_SOCKET || SOCKET, env = process.env, owed = false } = {}) {
   const tag = `[town-tool ${tool}]`;
+  // POS-1320: the snapshot is no git checkout, and nothing in it may change: its whole tree's digest, before and after
+  const snapshot = TOOLS[tool].snapshot === true;
+  const look = (real) => (snapshot ? { tree: digestOf(real) } : fingerprint(real, TOOLS[tool].writes));
   let real, before;
   try {
     real = realpathSync(clone);
-    before = fingerprint(real, TOOLS[tool].writes);
+    before = look(real);
   } catch (e) {
     console.error(`${tag} refused in the clone ${clone}: ${e?.message ?? e}; nothing sent`);
     return { code: 1 };
@@ -391,15 +414,27 @@ export async function runTool(tool, clone, { socketPath = process.env.TOWN_TOOL_
   process.stderr.write(Buffer.from(answer.err, "base64"));
   const report = typeof answer.report === "string" ? answer.report : null;
   try {
-    const links = symlinksUnder(real);
-    if (links.length) throw new Error(`a symlink is now in the clone: ${links.slice(0, 5).join(", ")}`);
-    const moved = changedBetween(before, fingerprint(real, TOOLS[tool].writes));
-    if (moved.length) throw new Error(`it changed what it may not: ${moved.slice(0, 5).join(", ")}${moved.length > 5 ? ` and ${moved.length - 5} more` : ""}`);
+    const links = symlinksUnder(real, snapshot ? readdirSync(real) : WRITABLE);
+    if (links.length) throw new Error(`a symlink is now in the ${snapshot ? "snapshot" : "clone"}: ${links.slice(0, 5).join(", ")}`);
+    const moved = changedBetween(before, look(real));
+    if (moved.length) throw new Error(snapshot ? "it changed the snapshot, which it may not" : `it changed what it may not: ${moved.slice(0, 5).join(", ")}${moved.length > 5 ? ` and ${moved.length - 5} more` : ""}`);
   } catch (e) {
     console.error(`${tag} refused after the run: ${e?.message ?? e}`);
     return { code: 1, report };
   }
   if (!answer.ok) {
+    // POS-341's owed tolerance, read from the sandbox's answer (POS-1320): the verifier ran in the sandbox, and only the office's
+    // pure classifier reads its words here (tools/stamp-verify-owed.mjs § owedOnly). Exit 1 naming nothing but the two "not a
+    // tamper" sentences is green for this check; anything else stays red. A pin stop never reaches here (exit 3 above).
+    if (owed && answer.exit === 1) {
+      const { owedOnly } = await import("./stamp-verify-owed.mjs");
+      const said = `${Buffer.from(answer.out, "base64")}\n${Buffer.from(answer.err, "base64")}`;
+      const { owed: o, other } = owedOnly(said);
+      if (o.length && !other.length) {
+        console.log(`${tag} behind the mail and nothing else (${o.length} owed sentence(s), not a tamper): green for this check; the mint pass pays them`);
+        return { code: 0, report };
+      }
+    }
     console.error(`${tag} exited ${answer.exit} in the sandbox`);
     return { code: 1, report };
   }
@@ -519,12 +554,14 @@ const isMain = (() => {
 if (isMain) {
   const [verb, ...rest] = process.argv.slice(2);
   const opt = (name) => { const i = rest.indexOf(name); return i === -1 ? null : rest[i + 1] ?? null; };
-  const clone = opt("--clone");
-  if (!clone || !(verb === "serve" || Object.hasOwn(TOOLS, verb))) {
-    console.error("usage: town-tool-sandbox.mjs <ferry|verify|quests> --clone <town clone> [--report <file>] | serve --clone <town clone> [--in-unit]");
+  // POS-1320: the snapshot job is named by its snapshot, never by the clone
+  const target = verb === "verify-snapshot" ? opt("--snapshot") : opt("--clone");
+  if (!target || !(verb === "serve" || Object.hasOwn(TOOLS, verb))) {
+    console.error("usage: town-tool-sandbox.mjs <ferry|verify|quests> --clone <town clone> [--report <file>] | verify-snapshot --snapshot <dir> [--owed]"
+      + " | serve --clone <town clone> [--snapshot <dir>] [--in-unit]");
     process.exit(2);
   }
-  if (verb === "serve") await serve(clone, { inUnit: rest.includes("--in-unit") });
-  else if (verb === "ferry") process.exitCode = await ferry(clone, opt("--report"));
-  else process.exitCode = (await runTool(verb, clone)).code;
+  if (verb === "serve") await serve(target, { inUnit: rest.includes("--in-unit"), snapshotArg: opt("--snapshot") });
+  else if (verb === "ferry") process.exitCode = await ferry(target, opt("--report"));
+  else process.exitCode = (await runTool(verb, target, { owed: verb === "verify-snapshot" && rest.includes("--owed") })).code;
 }

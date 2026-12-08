@@ -138,6 +138,8 @@ const OFFICE_FILES = {
   // POS-994: the real client, which runs the town's ferry, verify and quests through the socket stand-in
   "tools/town-tool-sandbox.mjs": readFileSync(join(OFFICE, "tools", "town-tool-sandbox.mjs"), "utf8"),
   "tools/stamp-verify-owed.mjs": readFileSync(join(OFFICE, "tools", "stamp-verify-owed.mjs"), "utf8"),
+  // POS-1320: the real snapshot cutter, which the crossing runs under the lock for the sandbox's verify
+  "tools/ferry-snapshot.mjs": readFileSync(join(OFFICE, "tools", "ferry-snapshot.mjs"), "utf8"),
   // STUB_DRAIN_HANG names a marker: the drain writes it and then hangs, so a test
   // can kill the crossing mid-run, as an OOM or a stop timeout would.
   "tools/town-drain-run.mjs": `
@@ -214,13 +216,20 @@ function fixture({ ledger = ["row 1"], witnessTool = true, realWitness = false }
   return { root, origin, town, office, key, tools };
 }
 
-/** The ferry's ExecStart payload, joined the way systemd joins it. */
-function ferryPayload() {
+/** The ferry's ExecStart, joined the way systemd joins it. */
+function ferryExecStart() {
   const unit = readFileSync(join(OFFICE, "deploy", "postmark-ferry.service"), "utf8");
   const line = unit.replace(/\\\n/g, " ").split("\n").find((l) => l.startsWith("ExecStart="));
-  const m = /\/bin\/sh -c '([^']*)'\s*$/.exec(line ?? "");
-  assert.ok(m, "the ExecStart is no longer `flock … /bin/sh -c '<script>'`");
-  return m[1];
+  assert.ok(line, "the ferry unit has no ExecStart");
+  return line.slice("ExecStart=".length).trim();
+}
+/** POS-1320: the crossing the unit runs, deploy/ferry-crossing.sh (it takes the town lock itself, in short holds). */
+const ferryText = () => readFileSync(join(OFFICE, "deploy", "ferry-crossing.sh"), "utf8");
+/** The shipped crossing with its office root moved into the fixture: the path of the copy to run. */
+function ferryScript(fx) {
+  const out = join(fx.root, "ferry-crossing.sh");
+  writeFileSync(out, ferryText().replaceAll("/usr/bin/node", "node").replaceAll("/srv/postmark-office", fwd(fx.office)));
+  return out;
 }
 
 function runFerry(fx, extra = {}) {
@@ -228,10 +237,10 @@ function runFerry(fx, extra = {}) {
   // the sandbox checks the clone against THIS fixture's pins, as the box's checks prod's (POS-994)
   fx.toolSocket ??= startToolSocket(join(fx.root, "tool.sock"), fx.town, { pinsDir: join(fx.office, "src", "town-pins") });
   writeFileSync(join(fx.root, "seal-ctl.json"), JSON.stringify({ calls: join(fx.root, "calls.txt"), verifyExit: extra.STUB_SEAL_VERIFY_EXIT }));
-  const script = ferryPayload().replaceAll("/usr/bin/node", "node").replaceAll("/srv/postmark-office", fwd(fx.office));
-  const env = { ...process.env, ...GIT_ENV, TOWN_PINS_DIR: "", TOWN_CLONE: fwd(fx.town), STUB_CALLS: join(fx.root, "calls.txt"), INVOCATION_ID: "inv-1", TOWN_SEAL_SOCKET: fx.sealSocket, TOWN_TOOL_SOCKET: fx.toolSocket, ...extra };
+  const script = ferryScript(fx);
+  const env = { ...process.env, ...GIT_ENV, TOWN_PINS_DIR: "", TOWN_CLONE: fwd(fx.town), TOWN_LOCK: fwd(join(fx.root, "town.lock")), STUB_CALLS: join(fx.root, "calls.txt"), INVOCATION_ID: "inv-1", TOWN_SEAL_SOCKET: fx.sealSocket, TOWN_TOOL_SOCKET: fx.toolSocket, ...extra };
   writeFileSync(join(fx.root, "orders.json"), JSON.stringify(Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith("STUB_")))));
-  const res = spawnSync(SH, ["-c", script], { cwd: fx.office, encoding: "utf8", timeout: 120000, env });
+  const res = spawnSync(SH, [script], { cwd: fx.office, encoding: "utf8", timeout: 120000, env });
   const calls = existsSync(join(fx.root, "calls.txt")) ? readFileSync(join(fx.root, "calls.txt"), "utf8").trim().split("\n") : [];
   return { ...res, calls, witness: calls.filter((c) => c.startsWith("witness ")) };
 }
@@ -239,10 +248,14 @@ function runFerry(fx, extra = {}) {
 const CONFIGURED = (fx) => ({ WITNESS_KEY: join(fx.root, "witness-key.pem"), WITNESS_OWED: join(fx.root, "owed") });
 
 test("payload: the witness lines carry nothing systemd would expand before sh reads them", () => {
-  const p = ferryPayload();
-  assert.doesNotMatch(p, /%/, "a percent sign is a systemd specifier");
-  assert.doesNotMatch(p, /\$\{/, "a braced dollar is systemd's variable");
-  assert.match(p, /witness "\$rc"/, "the witness rides the exit trap");
+  // POS-1320: systemd reads only the ExecStart line now; the crossing, witness included, is deploy/ferry-crossing.sh, which sh reads
+  const exec = ferryExecStart();
+  assert.equal(exec, "/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh");
+  assert.doesNotMatch(exec, /%/, "a percent sign is a systemd specifier");
+  assert.doesNotMatch(exec, /\$\{/, "a braced dollar is systemd's variable");
+  const text = ferryText();
+  assert.match(text, /trap finish EXIT/, "the crossing's end is an exit trap");
+  assert.match(text, /finish\(\) \{[\s\S]*?witness "\$fin_rc"/, "the witness rides the exit trap");
 });
 
 test("NOT CONFIGURED: no witness key, no witness call; the crossing is what it was", { skip: fskip }, () => {
@@ -285,7 +298,7 @@ test("A CLEAN CROSSING is owed with its stage and exit, from a clean clone, and 
   const ferry = r.calls.find((c) => c.startsWith("ferry "));
   assert.equal(ferry, "ferry --no-git --report", "the ferry runs --no-git in the sandbox and is asked for its report (POS-994)");
   // the client hands the sandbox's report on to the unit's own path, which the witness reads
-  const report = /wreport=(\S+);/.exec(ferryPayload())[1];
+  const report = /wreport=(\S+);/.exec(ferryText())[1];
   assert.equal(JSON.parse(readFileSync(report, "utf8")).ran, true, "the report reached the unit's path");
   assert.equal(r.witness.length, 3, r.calls.join("\n"));
   assert.equal(r.witness[0], `witness owe-open --owed ${env.WITNESS_OWED} --kind mail-crossing --attempt ferry-inv-1 --pid ${r.pid} [clean clone]`, "held by the unit's shell (POS-1035)");
@@ -345,10 +358,10 @@ test(`A CROSSING KILLED MID-RUN (SIGKILL: no trap runs) leaves its open entry, a
   const fx = fixture({ realWitness: true });
   const owedDir = join(fx.root, "owed");
   const marker = join(fx.root, "draining");
-  const script = ferryPayload().replaceAll("/usr/bin/node", "node").replaceAll("/srv/postmark-office", fwd(fx.office));
-  const child = spawn(SH, ["-c", script], {
+  const script = ferryScript(fx);
+  const child = spawn(SH, [script], {
     cwd: fx.office,
-    env: { ...process.env, ...GIT_ENV, TOWN_CLONE: fwd(fx.town), INVOCATION_ID: "inv-killed", WITNESS_KEY: fx.key, WITNESS_OWED: owedDir, STUB_DRAIN_HANG: marker },
+    env: { ...process.env, ...GIT_ENV, TOWN_CLONE: fwd(fx.town), TOWN_LOCK: fwd(join(fx.root, "town.lock")), INVOCATION_ID: "inv-killed", WITNESS_KEY: fx.key, WITNESS_OWED: owedDir, STUB_DRAIN_HANG: marker },
   });
   const exited = new Promise((ok) => child.on("exit", (code, signal) => ok(signal)));
   for (let i = 0; i < 200 && !existsSync(marker); i++) await new Promise((r) => setTimeout(r, 100));

@@ -192,6 +192,8 @@ const OFFICE_FILES = {
   "tools/town-tool-sandbox.mjs": readFileSync(join(OFFICE, "tools", "town-tool-sandbox.mjs"), "utf8"),
   // POS-341: the real tool, run against the town's stub verifier above
   "tools/stamp-verify-owed.mjs": readFileSync(join(OFFICE, "tools", "stamp-verify-owed.mjs"), "utf8"),
+  // POS-1320: the real snapshot cutter, which the crossing runs under the lock for the sandbox's verify
+  "tools/ferry-snapshot.mjs": readFileSync(join(OFFICE, "tools", "ferry-snapshot.mjs"), "utf8"),
   "deploy/settle-pass.mjs": `
 import { appendFileSync } from "node:fs";
 if (process.env.STUB_CALLS) appendFileSync(process.env.STUB_CALLS, "settle\\n");
@@ -251,7 +253,7 @@ if (mode === "--land") {
   // export as it arrived and exits 1. It records "mint-run --append", so the call
   // trail says which branch of the STAMP_LINES switch ran.
   "world2/tools/stamp-mint-run.mjs": `
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 const a = process.argv;
@@ -278,8 +280,11 @@ if (a.includes("--prepare")) {
 }
 if (a.includes("--land")) {
   if (process.env.STUB_CALLS) appendFileSync(process.env.STUB_CALLS, "mint-run --land\\n");
-  if (process.env.STUB_RUN_LOST_RACE) {
-    const w = clone + ".other";
+  // POS-1320: STUB_RUN_LOST_RACE_ONCE loses only the first landing's race, so the crossing's second plan can land
+  const once = clone + ".lost-once";
+  if (process.env.STUB_RUN_LOST_RACE && !(process.env.STUB_RUN_LOST_RACE_ONCE && existsSync(once))) {
+    if (process.env.STUB_RUN_LOST_RACE_ONCE) writeFileSync(once, "lost\\n");
+    const w = clone + ".other-" + process.pid; // one per lost race: the crossing may lose more than one
     execFileSync("git", ["clone", "-q", execFileSync("git", ["-C", clone, "remote", "get-url", "origin"], { encoding: "utf8" }).trim(), w]);
     appendFileSync(join(w, "${LEDGER}"), process.env.STUB_RUN_LOST_RACE + "\\n");
     execFileSync("git", ["-C", w, "commit", "-qam", "mint: the other writer's pass"]);
@@ -764,7 +769,7 @@ function pausedCrossing(fx, extra) {
 const otherWriter = (fx, sh) => spawnSync("flock", ["-n", envFor(fx).TOWN_LOCK, "sh", "-c", sh],
   { cwd: fx.town, env: envFor(fx), encoding: "utf8" });
 
-test("ferry · POS-1320 barrier: town.lock is free while the crossing verifies, and a writer that lands meanwhile makes it land nothing", { skip: bskip }, async () => {
+test("ferry · POS-1320 barrier: town.lock is free while the crossing verifies; a writer that lands meanwhile makes it land nothing stale, and it verifies again on the new head", { skip: bskip }, async () => {
   const fx = fixture(["row 1"]);
   const x = pausedCrossing(fx, { STUB_FERRY_DELIVER: "letter-1", STUB_APPEND: "mint row 2", STUB_BALLOT: "ballot row 3",
     STUB_QUESTS: "quests moved", STUB_SEAL: "resealed" });
@@ -778,16 +783,20 @@ test("ferry · POS-1320 barrier: town.lock is free while the crossing verifies, 
   x.open();
   const r = await x.done;
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /\[ferry\] the town clone moved while the crossing verified \(another writer landed/, "the stale plan is named");
-  assert.ok(!calls(fx).includes("ballot --land"), `no planned ballot landed: ${calls(fx).join(", ")}`);
-  assert.equal(ledgerAt(fx), "row 1\n", "the snapshot's signed rows never moved onto the writer's head");
+  // Wright's condition 4: "land only if the record has not moved since the commit the snapshot names; otherwise verify again"
+  assert.match(r.stderr, /\[ferry\] the town clone moved while the crossing verified \(another writer landed[^\n]*: nothing landed; verifying again from a snapshot of the commit that now stands/,
+    "the stale plan is named, and the crossing verifies again");
+  const trail = calls(fx);
+  assert.equal(trail.filter((c) => c === "mint --append --repo").length, 2, `the mint was planned twice, once per snapshot: ${trail.join(", ")}`);
+  assert.equal(trail.filter((c) => c === "ballot --land").length, 1, `and only the second plan's ballot landed: ${trail.join(", ")}`);
+  // the first plan's rows never moved onto the writer's head: what landed is the second plan, made on top of the writer's commit
+  assert.deepEqual(fx.g("-C", fx.town, "log", "--format=%s", "-6").trim().split("\n"),
+    ["seal: re-seal at the crossing", "quests: crossing leaderboard", "ballot: crossing pass", "mint: crossing pass", "a resident write", FERRY_SUBJECT]);
+  assert.equal(ledgerAt(fx), "row 1\nmint row 2\nballot row 3\n");
   assert.equal(readFileSync(join(fx.town, "WHITE_PAGES", "resident", "note.md"), "utf8"), "a resident note\n", "the writer's work stands");
-  assert.equal(existsSync(join(fx.town, "WHITE_PAGES", "office", "outbox", "ballot-receipt.md")), false, "no planned receipt landed");
-  assert.deepEqual(fx.g("-C", fx.town, "log", "--format=%s", "-4").trim().split("\n"),
-    ["seal: re-seal at the crossing", "quests: crossing leaderboard", "a resident write", FERRY_SUBJECT], "the quests and the seal still ran, on the new head");
   assert.equal(status(fx), "");
   assert.equal(head(fx), originHead(fx));
-  for (const hold of ["delivery", "landing", "quests-seal"]) assert.match(r.stderr, new RegExp(`\\[ferry\\] town lock held \\d+ ms \\(${hold}\\)`), `the ${hold} hold is measured`);
+  for (const hold of ["delivery", "landing 1\\.0", "landing 1\\.1", "quests-seal"]) assert.match(r.stderr, new RegExp(`\\[ferry\\] town lock held \\d+ ms \\(${hold}\\)`), `the ${hold} hold is measured`);
 });
 
 test("ferry · POS-1320 barrier: a writer that only takes the lock mid-verify changes nothing, and the crossing lands whole on the same head", { skip: bskip }, async () => {
@@ -808,14 +817,27 @@ test("ferry · POS-1320 barrier: a writer that only takes the lock mid-verify ch
   assert.equal(head(fx), originHead(fx));
 });
 
-test("ferry · POS-1320 STAMP_LINES=store: a store chain that moved under the plan lands none of its signed rows", { skip: fskip }, () => {
+test("ferry · POS-1320 STAMP_LINES=store: a store chain that moved under the plan lands none of its signed rows, and the crossing verifies again and lands on the new head", { skip: fskip }, () => {
   const fx = fixture(["row 1"]);
-  // the runner's --land finds another writer's line at the store's head (here, landed on the town's main) and answers 4
+  // the runner's first --land finds another writer's line at the store's head (here, landed on the town's main) and answers 4
+  const r = run(fx, [ferryScript(fx)], { ...STORE, STUB_APPEND: "mint row 2", STUB_BALLOT: "ballot row 3",
+    STUB_RUN_LOST_RACE: "the other writer's row", STUB_RUN_LOST_RACE_ONCE: "1" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /\[ferry\] the store's stamp chain moved while the crossing verified: nothing landed; verifying again/);
+  assert.equal(calls(fx).filter((c) => c === "mint-run --prepare").length, 2, `planned again from the new snapshot: ${calls(fx).join(", ")}`);
+  assert.equal(ledgerAt(fx), "row 1\nthe other writer's row\nmint row 2\nballot row 3\n", "the other writer's line stands, and the second plan landed after it");
+  assert.equal(status(fx), "");
+  assert.equal(head(fx), originHead(fx));
+});
+
+test("ferry · POS-1320 STAMP_LINES=store: a chain that keeps moving is verified again at most three times, and then nothing lands", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
   const r = run(fx, [ferryScript(fx)], { ...STORE, STUB_APPEND: "mint row 2", STUB_BALLOT: "ballot row 3", STUB_RUN_LOST_RACE: "the other writer's row" });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /\[ferry\] the store's stamp chain moved while the crossing verified: nothing landed/);
-  assert.ok(calls(fx).includes("mint-run --land") && !calls(fx).includes("ballot --land"), calls(fx).join(", "));
-  assert.equal(ledgerAt(fx), "row 1\nthe other writer's row\n", "the other writer's line stands, and no planned row was moved onto it");
+  assert.match(r.stderr, /nothing landed, and the crossing does not verify again \(attempt 3 of 3\)/);
+  assert.equal(calls(fx).filter((c) => c === "mint-run --land").length, 4, `the first landing and three more: ${calls(fx).join(", ")}`);
+  assert.ok(!calls(fx).includes("ballot --land"), calls(fx).join(", "));
+  assert.equal(ledgerAt(fx), "row 1\n" + "the other writer's row\n".repeat(4), "only the other writer's lines stand: no planned row was moved onto any of them");
   assert.equal(existsSync(join(fx.town, "WHITE_PAGES", "office", "outbox", "ballot-receipt.md")), false);
   assert.equal(status(fx), "");
   assert.equal(head(fx), originHead(fx));
