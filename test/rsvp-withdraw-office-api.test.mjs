@@ -49,6 +49,14 @@ const actsFor = async (id) => (await owner.query("SELECT action, actor FROM acts
 // connection, and the resident's earpiece read, through the office's own transaction.
 const earpieceGuests = async (id) => (await rsvpsFor(pen, [id])).map((r) => r.handle);
 const calendarGuests = async (id, now) => (await calendarAtOffice({ event: id }, { now, env: ENV })).event.rsvps;
+// The calendar's LIST read (calendarAtOffice with no event: GET /calendar, the site's calendar page, town-read-v2's "N RSVPs" line),
+// a separate query from the one-event read above. The event sits in coming/now/ended by phase; its entry carries `rsvps`.
+const calendarListGuests = async (id, now) => {
+  const list = await calendarAtOffice({}, { now, env: ENV });
+  const entry = [...list.now, ...list.coming, ...list.ended].find((e) => e.id === id);
+  assert.ok(entry, `the calendar's list read carries ${id}`);
+  return entry.rsvps;
+};
 
 test("rsvp withdraw as office_api · the row is kept and marked withdrawn; the calendar, the announcement's count and the earpiece's view all drop the guest; the pen holds no DELETE on responses", async () => {
   const id = "host/beetle-evening";
@@ -59,6 +67,7 @@ test("rsvp withdraw as office_api · the row is kept and marked withdrawn; the c
   assert.deepEqual(await rowsFor(id), [{ handle: "beetle", state: "standing" }], "the RSVP, written as office_api, put the resident on the list");
   assert.deepEqual(await earpieceGuests(id), ["beetle"], "control: the earpiece's view shows a standing guest");
   assert.deepEqual(await calendarGuests(id, NOW), { total: 1, residents: ["beetle"] }, "control: the calendar counts a standing guest");
+  assert.deepEqual(await calendarListGuests(id, NOW), { total: 1, residents: ["beetle"] }, "control: the calendar's list read counts a standing guest");
 
   let r;
   try {
@@ -80,6 +89,8 @@ test("rsvp withdraw as office_api · the row is kept and marked withdrawn; the c
     "the resident's earpiece read says they are not on the guest list");
   // "align calendar/announcement queries"
   assert.deepEqual(await calendarGuests(id, NOW + 120_000), { total: 0, residents: [] }, "the calendar, read through the office's own role, stops counting them");
+  assert.deepEqual(await calendarListGuests(id, NOW + 120_000), { total: 0, residents: [] },
+    "the calendar's list read (GET /calendar, the site's calendar page, town-read-v2's RSVP count) stops counting the withdrawn guest");
   const said = await announceAtOffice({ event: id, text: "Bring a lamp." }, HOST, { now: NOW + 180_000, env: ENV });
   assert.match(said.receipt, /wakes the 0 residents who RSVPed/, "the host's announcement counts no withdrawn guest");
 
