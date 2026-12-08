@@ -65,8 +65,13 @@ function eventTables() {
   // The two views the assertions read, derived on every look (never a second store).
   const events = { get: (id) => (posts.has(id) ? eventOf(posts.get(id)) : undefined), get size() { return posts.size; },
     values: () => [...posts.values()].map(eventOf)[Symbol.iterator](), has: (id) => posts.has(id) };
-  const rsvps = { get: (k) => { const [e, h] = k.split(" "); const r = responses.get(`${e} ${h} rsvp`); return r ? rsvpOf(r) : undefined; },
-    get size() { return responses.size; }, values: () => [...responses.values()].map(rsvpOf)[Symbol.iterator]() };
+  // `rsvps` is the event_rsvps view as 106 defines it: the rsvp rows that stand. A withdrawn RSVP keeps its row in `responses`
+  // (POS-1451) and is not in this view, exactly as in the store.
+  const guestRows = () => [...responses.values()].filter((r) => r.kind === "rsvp" && r.state === "standing");
+  const rsvps = { get: (k) => { const [e, h] = k.split(" "); const r = responses.get(`${e} ${h} rsvp`); return r && r.state === "standing" ? rsvpOf(r) : undefined; },
+    get size() { return guestRows().length; }, values: () => guestRows().map(rsvpOf)[Symbol.iterator]() };
+  // A responses read honours the state clause its SQL carries, and no other: a query without one answers every state.
+  const stateClause = (q, p, at) => (/ AND state = \$\d/i.test(q) ? (r) => r.state === p[at] : () => true);
   const also = [
     [/^INSERT INTO posts/i, (q, p) => {
       if (posts.has(p[0])) throw new Error(`duplicate key value violates unique constraint "posts_pkey"`);
@@ -134,20 +139,24 @@ function eventTables() {
       return { rows, rowCount: rows.length };
     }],
     [/SELECT handle FROM responses WHERE post = \$1 AND kind = \$2/i, (q, p) => {
-      const rows = [...responses.values()].filter((r) => r.post === p[0] && r.kind === p[1]).map((r) => ({ handle: r.handle })).sort((a, b) => a.handle.localeCompare(b.handle));
+      const st = stateClause(q, p, 2);
+      const rows = [...responses.values()].filter((r) => r.post === p[0] && r.kind === p[1] && st(r)).map((r) => ({ handle: r.handle })).sort((a, b) => a.handle.localeCompare(b.handle));
       return { rows, rowCount: rows.length };
     }],
-    // Taking an RSVP back (events-store.mjs § withdrawRsvp): is the resident on the list, and the row's removal.
-    [/^SELECT 1 FROM responses WHERE post = \$1 AND handle = \$2 AND kind = \$3$/i, (q, p) => {
-      const hit = responses.has(`${p[0]} ${p[1]} ${p[2]}`);
-      return { rows: hit ? [{ "?column?": 1 }] : [], rowCount: hit ? 1 : 0 };
+    // Taking an RSVP back (events-store.mjs § withdrawRsvp): the resident's row, and its UPDATE to withdrawn. There is no DELETE
+    // handler: the pen holds no DELETE on responses (POS-1451), so a DELETE here fails as it would in the store.
+    [/^SELECT post, handle, household, kind, state, fields, act FROM responses WHERE post = \$1 AND handle = \$2 AND kind = \$3$/i, (q, p) => {
+      const r = responses.get(`${p[0]} ${p[1]} ${p[2]}`);
+      return { rows: r ? [{ ...r, fields: { ...r.fields } }] : [], rowCount: r ? 1 : 0 };
     }],
-    [/^DELETE FROM responses WHERE post = \$1 AND handle = \$2 AND kind = \$3$/i, (q, p) => {
-      const n = responses.delete(`${p[0]} ${p[1]} ${p[2]}`) ? 1 : 0;
-      return { rows: [], rowCount: n };
+    [/^UPDATE responses SET state = \$4, act = \$5 WHERE post = \$1 AND handle = \$2 AND kind = \$3$/i, (q, p) => {
+      const r = responses.get(`${p[0]} ${p[1]} ${p[2]}`);
+      if (r) Object.assign(r, { state: p[3], act: p[4] });
+      return { rows: [], rowCount: r ? 1 : 0 };
     }],
     [/FROM responses WHERE post = ANY\(\$1\) AND kind = \$2/i, (q, p) => {
-      const rows = [...responses.values()].filter((r) => p[0].includes(r.post) && r.kind === p[1]).map((r) => ({ post: r.post, handle: r.handle }));
+      const st = stateClause(q, p, 2);
+      const rows = [...responses.values()].filter((r) => p[0].includes(r.post) && r.kind === p[1] && st(r)).map((r) => ({ post: r.post, handle: r.handle }));
       return { rows, rowCount: rows.length };
     }],
   ];
@@ -1134,7 +1143,7 @@ test("POS-1133 · the refusal lives in the creation rule alone: judgePlaceShape 
 // and the rebuild agree once a name has come off and gone back on.
 
 test("rsvp withdraw · withdraw: true takes the resident's own name off the list; the act is the record; the calendar stops counting them", async () => {
-  const { pen, rsvps } = setup();
+  const { pen, rsvps, responses } = setup();
   const now = Date.now();
   const { event } = await hostAtOffice(HOST(now), WRIGHT);
   await rsvpAtOffice({ event: event.id }, ERRANT, { now });
@@ -1142,7 +1151,11 @@ test("rsvp withdraw · withdraw: true takes the resident's own name off the list
   const r = await rsvpAtOffice({ event: event.id, withdraw: true }, ERRANT, { now: now + 60_000 });
   assert.equal(r.withdrawn, true); assert.equal(r.handle, "errant"); assert.equal(r.event, event.id);
   assert.match(r.receipt, /^withdrawn: errant is off the guest list of /);
-  assert.equal(rsvps.get(`${event.id} errant`), undefined, "the guest-list row is gone");
+  // Until 2026-12-08 this asserted the row was gone; Rivet's choice (c) on POS-1451 keeps it, marked withdrawn.
+  assert.equal(rsvps.get(`${event.id} errant`), undefined, "the withdrawn guest is not in the event_rsvps view");
+  const kept = responses.get(`${event.id} errant rsvp`);
+  assert.equal(kept?.state, "withdrawn", "the guest-list row is kept, marked withdrawn (Rivet (c): \"Retain withdrawn responses\")");
+  assert.equal(kept.act, pen.rows().at(-1).id, "the kept row names the withdrawing act");
   const act = pen.rows().at(-1);
   assert.equal(act.class, "event"); assert.equal(act.action, "withdraw-rsvp");
   assert.equal(act.actor, "errant"); assert.equal(act.object, event.id);
@@ -1204,15 +1217,19 @@ test("rsvp withdraw · rebuild: the tables still equal what the act log alone de
   await rsvpAtOffice({ event: a.event.id, withdraw: true }, ERRANT, { now });
   const stored = () => ({ posts: [...posts.values()], responses: [...responses.values()] });
   let out = compareRebuild(stored(), await eventActs(pen));
-  assert.deepEqual(out.drift, []); assert.equal(out.counts.responses, 0);
+  // the withdrawn row is kept (POS-1451), and the act log alone derives it, state and act included
+  assert.deepEqual(out.drift, []); assert.equal(out.counts.responses, 1);
+  assert.equal(responses.get(`${a.event.id} errant rsvp`).state, "withdrawn");
   await rsvpAtOffice({ event: a.event.id, budget: 2 }, ERRANT, { now });
   out = compareRebuild(stored(), await eventActs(pen));
   assert.deepEqual(out.drift, []); assert.equal(out.counts.responses, 1);
-  // and a row left behind by hand after a withdrawal is drift the rebuild names
+  assert.equal(responses.get(`${a.event.id} errant rsvp`).state, "standing");
+  // and a row set back to standing by hand after a withdrawal is drift the rebuild names
   await rsvpAtOffice({ event: a.event.id, withdraw: true }, ERRANT, { now });
   responses.set(`${a.event.id} errant rsvp`, { post: a.event.id, handle: "errant", household: "errant", kind: "rsvp", state: "standing", fields: { harness: "mail", budget: 6 }, act: 1 });
   out = compareRebuild(stored(), await eventActs(pen));
   assert.equal(out.equal, false);
+  assert.ok(out.drift.some((d) => /\.state: stored "standing", the acts derive "withdrawn"/.test(d)), out.drift.join(" | "));
 });
 
 test("rsvp withdraw · the household door takes withdraw on rsvp (it bounced as an unknown field before), and still bounces a field rsvp does not take", async () => {

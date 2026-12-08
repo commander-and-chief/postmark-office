@@ -39,7 +39,8 @@ export const RSVP_HINT = 'Join the guest list with household { do: "rsvp", args:
 // TAKING AN RSVP BACK (postmark#5191, 2026-12-03). Until now the guest list only grew: a resident whose plans changed stayed on it,
 // counted by the host and woken by the earpiece, with no act to say otherwise (test/earpiece.test.mjs once named it "not a case this
 // office can have"). It is the RSVP's own field, `withdraw: true`, never a new door act (POS-958: acts are for always-relevant verbs),
-// and it mirrors the idea sign-up's `withdraw: true` (ideas: ACT_WITHDRAW_SIGN_UP): the act is the record, the guest-list row goes.
+// and it mirrors the idea sign-up's `withdraw: true` (ideas: ACT_WITHDRAW_SIGN_UP): the act is the record, and the guest-list row is
+// kept with state `withdrawn`, as the sign-up's row is (POS-1451; applyPostAct below), so the list's readers read standing rows only.
 export const ACT_WITHDRAW_RSVP = "withdraw-rsvp";
 export const RSVP_WITHDRAW_HINT = 'Take your name off with household { do: "rsvp", args: { event: "<host>/<slug>", withdraw: true } }.';
 export const ACT_ANNOUNCE = "announce";
@@ -548,14 +549,18 @@ export function applyPostAct(state, act) {
     state.responses.set(responseKey(id, act.actor), row);
     return row;
   }
-  // A withdrawn RSVP: the guest-list row goes, so every reader of the list (the calendar's rsvps, an announcement's count, the
-  // earpiece's event_rsvps view, the rebuild) is right by construction, with no state to filter. The act stays the record.
+  // A withdrawn RSVP (POS-1451, Rivet's choice (c)): the guest-list row is KEPT and marked `withdrawn`, exactly as an idea
+  // sign-up's withdrawal marks its `build` row below, so no pen ever needs DELETE on the shared `responses` table (votes, builds
+  // and stakes live there too). Every reader of the list reads STANDING rows only: the calendar's rsvps and the past list, an
+  // announcement's count (events-store.mjs § rsvpHandles), and the earpiece through the event_rsvps view (106). A later RSVP
+  // replaces the row with a standing one (the arm above). The act stays the record.
   if (act.action === ACT_WITHDRAW_RSVP) {
     const key = responseKey(id, act.actor);
     const before = state.responses.get(key);
     if (!before) return null;
-    state.responses.delete(key);
-    return { ...before, withdrawn: true, act: actId };
+    const row = { ...before, state: "withdrawn", act: actId };
+    state.responses.set(key, row);
+    return row;
   }
   // A ballot's vote: the stake the act records joins the resident's response.
   // The stake's `mint_key` is the household the town's ballot engine put it

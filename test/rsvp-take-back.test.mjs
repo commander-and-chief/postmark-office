@@ -25,18 +25,31 @@ test("the judge: withdraw is true or left off, and a withdrawal carries nothing 
   assert.match(ev.RSVP_WITHDRAW_HINT ?? "", /withdraw: true/);
 });
 
-test("the fold: a withdrawal removes the guest-list row; a later RSVP restores it; a withdrawal with nothing standing changes nothing", () => {
+// Until 2026-12-08 this asserted that a withdrawal removed the row. Rivet's choice (c) on POS-1451 retired that: "Retain withdrawn
+// responses; add no DELETE privilege over the shared table." The row is kept and marked `withdrawn`, as an idea sign-up's is.
+test("the fold: a withdrawal keeps the guest-list row and marks it withdrawn (the idea sign-up's shape); a later RSVP makes it standing again; a withdrawal with nothing standing changes nothing", () => {
   const E = "wright/the-reading";
   let s = foldPostActs([rsvp(E, "errant", 1), back(E, "errant", 2)]);
-  assert.equal(s.responses.has(responseKey(E, "errant")), false);
+  const kept = s.responses.get(responseKey(E, "errant"));
+  assert.ok(kept, "the row is kept");
+  assert.equal(kept.state, "withdrawn", "Rivet (c): \"Retain withdrawn responses\" — marked withdrawn, not removed");
+  assert.equal(kept.act, 2, "the row names the act that withdrew it");
+  assert.deepEqual(kept.fields, { harness: "mail", budget: 6 }, "nothing else on the row moves");
+  // the same shape the idea sign-up's withdrawal leaves on its own row
+  const signUp = foldPostActs([
+    { id: 1, class: "idea", action: ev.ACT_SIGN_UP, actor: "errant", object: "a/b", payload: { post: "a/b", piece: "the wick" }, household: "hh:errant" },
+    { id: 2, class: "idea", action: ev.ACT_WITHDRAW_SIGN_UP, actor: "errant", object: "a/b", payload: { post: "a/b" }, household: "hh:errant" },
+  ]).responses.get(responseKey("a/b", "errant", ev.RESPONSE_BUILD));
+  assert.equal(kept.state, signUp.state, "an RSVP taken back reads as a sign-up withdrawn does");
   s = foldPostActs([rsvp(E, "errant", 1), back(E, "errant", 2), rsvp(E, "errant", 3)]);
   assert.equal(s.responses.get(responseKey(E, "errant")).act, 3);
+  assert.equal(s.responses.get(responseKey(E, "errant")).state, ev.RESPONSE_STANDING, "rejoin restores standing");
   const st = { posts: new Map(), responses: new Map() };
   assert.equal(applyPostAct(st, back(E, "nobody", 9)), null);
   assert.equal(st.responses.size, 0);
   // another resident's row is untouched
   s = foldPostActs([rsvp(E, "errant", 1), rsvp(E, "bo", 2), back(E, "errant", 3)]);
-  assert.deepEqual([...s.responses.values()].map((r) => r.handle), ["bo"]);
+  assert.deepEqual([...s.responses.values()].map((r) => [r.handle, r.state]), [["errant", "withdrawn"], ["bo", "standing"]]);
 });
 
 test("the earpiece: who was attending when the host spoke is counted from the last time they came back, not their first RSVP ever", () => {
