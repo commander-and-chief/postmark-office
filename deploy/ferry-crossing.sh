@@ -167,9 +167,11 @@ verify_snapshot() {
 }
 
 # ── the delivery, under the lock ─────────────────────────────────────────────
+# The holder is this crossing's own shell ($$, which the hold's subshell keeps), not the hold that opens it and ends at
+# once: a publisher reads a gone holder as a crossing that died deciding (POS-1035).
 if witness_ready; then
   ( flock -w 300 9 || exit 0
-    /usr/bin/node /srv/postmark-office/src/town-tool.mjs run witness-chain.mjs --clone "$TOWN_CLONE" -- owe-open --owed "$WITNESS_OWED" --kind mail-crossing --attempt "$wattempt" \
+    /usr/bin/node /srv/postmark-office/src/town-tool.mjs run witness-chain.mjs --clone "$TOWN_CLONE" -- owe-open --owed "$WITNESS_OWED" --kind mail-crossing --attempt "$wattempt" --pid "$$" \
       || echo "[witness] this crossing could not be opened: its outcome is still owed when it decides" >&2 ) 9>"$LOCK"
 fi
 (

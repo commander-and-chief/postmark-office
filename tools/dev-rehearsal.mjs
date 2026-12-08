@@ -110,6 +110,7 @@ const PINNED_TOWN = new Set(PINNED_MODULES.map((m) => `tools/${m}`));
 
 import { prodKeyRefusal, publicOf } from "./dev-ledger-resign.mjs";
 import { SOCKET as SEAL_SOCKET } from "./town-seal-sandbox.mjs";
+import { owedOnly } from "./stamp-verify-owed.mjs"; // POS-1320: the pure classifier, on the snapshot verify's words
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const OFFICE = resolve(HERE, "..");
@@ -385,9 +386,18 @@ export function treeTables(officeRoot = OFFICE) {
 //
 // A FAILED INGEST SKIPS THE STORE MINT (POS-341, Darko 2026-10-20 15:38). On
 // the box, a crossing whose town-index ingest failed skips stamp-mint-run, and
-// its two verifies read "mints owed" as not red (tools/stamp-verify-owed.mjs):
-// the keep tick pays them. Here the ingest's refusal sets ctx.mintSkipped, and
-// the same three jobs follow it.
+// its two verifies read "mints owed" as not red (the pure classifier of
+// tools/stamp-verify-owed.mjs, on the sandbox's answer since POS-1320): the keep
+// tick pays them. Here the ingest's refusal sets ctx.mintSkipped, and the same
+// three jobs follow it.
+//
+// THE VERIFIES READ A SNAPSHOT (POS-1320). On the box the crossing cuts the
+// verifier's input from one commit under the lock (tools/ferry-snapshot.mjs),
+// lays the plan's ledger over it, and runs the pinned verifier on it in the
+// keyless sandbox (town-tool-sandbox.mjs verify-snapshot), off the lock. Here
+// the same snapshot is cut in the scratch directory from dev's clone, the
+// clone's ledger is laid over it, and the same pinned verifier runs there, with
+// the dev office's rights, as the clone's verify ran before.
 //
 // ONLY THE STORE SIDE RUNS (#453 review F10). The preflight requires
 // STAMP_LINES=store, so on a green preflight every `when: "git"` job is skipped.
@@ -402,6 +412,17 @@ const townArgv = (clone, rel, args, root) => PINNED_TOWN.has(rel)
   ? townToolArgv(clone, rel.slice("tools/".length), args, { root })
   : [join(clone, rel), ...args];
 const townJob = (ctx, rel, args) => ctx.locked([process.execPath, ...townArgv(ctx.t.townClone, rel, args, ctx.t.pinsDir)], { cwd: ctx.t.townClone });
+// POS-1320: the crossing's snapshot of dev's clone at its HEAD, and the verify on it (the box's verify_snapshot)
+const snapshotTree = (ctx) => join(ctx.scratch, "crossing-snapshot", "tree");
+const snapshotJob = (ctx) => officeJob(ctx, "tools/ferry-snapshot.mjs", ["--clone", ctx.t.townClone, "--commit", git(ctx.t.townClone, "rev-parse", "HEAD"), "--dest", snapshotTree(ctx)]);
+async function snapshotVerify(ctx, { owed = false } = {}) {
+  const tree = snapshotTree(ctx), ledger = join("WHITE_PAGES", "stamp-ledger.md");
+  writeFileSync(join(tree, ledger), readFileSync(join(ctx.t.townClone, ledger)));
+  const r = await ctx.spawn([process.execPath, ...townToolArgv(tree, "stamp-verify.mjs", [], { root: ctx.t.pinsDir })], { cwd: tree });
+  if (!owed || r.code !== 1) return r;
+  const { owed: o, other } = owedOnly(r.out);
+  return o.length && !other.length ? { code: 0, out: `${r.out}\n[verify-snapshot] behind the mail and nothing else (${o.length} owed sentence(s)): green for this check` } : r;
+}
 
 export const CROSSING = [
   { phase: "ferry", name: "drain", box: "tools/town-drain-run.mjs",
@@ -414,6 +435,7 @@ export const CROSSING = [
   { phase: "ferry", name: "ferry", box: "tools/town-tool-sandbox.mjs ferry",
     run: (ctx) => townJob(ctx, "tools/ferry.mjs", ["--no-git", "--date", ctx.today]),
     commit: (ctx) => `ferry: crossing ${ctx.today} (dev rehearsal ${ctx.run})` },
+  { phase: "ferry", name: "snapshot", box: "tools/ferry-snapshot.mjs", run: snapshotJob },
   { phase: "ferry", name: "index-before-mint", box: "deploy/town-index-ingest.sh", when: "store", nonFatal: true,
     run: async (ctx) => {
       const r = await ctx.ingest("world2/tools/town-index-ingest.mjs", ["--town-repo", ctx.t.townClone, "--sha", git(ctx.t.townClone, "rev-parse", "HEAD")]);
@@ -424,16 +446,18 @@ export const CROSSING = [
     run: (ctx) => officeJob(ctx, "world2/tools/stamp-mint-run.mjs", ["--append", "--key", ctx.stampKey, "--clone", ctx.t.townClone]) },
   { phase: "ferry", name: "mint", box: "town:tools/stamp-mint.mjs", when: "git",
     run: (ctx) => townJob(ctx, "tools/stamp-mint.mjs", ["--append", "--key", ctx.stampKey]) }, // committed after the verify, as the box does
-  { phase: "ferry", name: "verify", box: "tools/town-tool-sandbox.mjs verify", onlyIf: (ctx) => !ctx.mintSkipped,
-    run: (ctx) => townJob(ctx, "tools/stamp-verify.mjs", []), commit: "mint: crossing pass" },
-  { phase: "ferry", name: "verify-owed", box: "tools/stamp-verify-owed.mjs", onlyIf: (ctx) => !!ctx.mintSkipped,
-    run: (ctx) => officeJob(ctx, "tools/stamp-verify-owed.mjs", [], { cwd: ctx.t.townClone }), commit: "mint: crossing pass" },
+  { phase: "ferry", name: "verify", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !ctx.mintSkipped,
+    run: (ctx) => snapshotVerify(ctx), commit: "mint: crossing pass" },
+  { phase: "ferry", name: "verify-owed", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !!ctx.mintSkipped,
+    run: (ctx) => snapshotVerify(ctx, { owed: true }), commit: "mint: crossing pass" },
+  // the box cuts a fresh snapshot at the mint's landing, and the ballot plan verifies on it
+  { phase: "ferry", name: "snapshot-landed", box: "tools/ferry-snapshot.mjs", run: snapshotJob },
   { phase: "ferry", name: "ballot", box: "tools/ballot-pass-run.mjs",
     run: (ctx) => officeJob(ctx, "tools/ballot-pass-run.mjs", ["--key", ctx.stampKey]) },
-  { phase: "ferry", name: "verify-ballot", box: "tools/town-tool-sandbox.mjs verify", onlyIf: (ctx) => !ctx.mintSkipped,
-    run: (ctx) => townJob(ctx, "tools/stamp-verify.mjs", []), commit: "ballot: crossing pass" },
-  { phase: "ferry", name: "verify-ballot-owed", box: "tools/stamp-verify-owed.mjs", onlyIf: (ctx) => !!ctx.mintSkipped,
-    run: (ctx) => officeJob(ctx, "tools/stamp-verify-owed.mjs", [], { cwd: ctx.t.townClone }), commit: "ballot: crossing pass" },
+  { phase: "ferry", name: "verify-ballot", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !ctx.mintSkipped,
+    run: (ctx) => snapshotVerify(ctx), commit: "ballot: crossing pass" },
+  { phase: "ferry", name: "verify-ballot-owed", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !!ctx.mintSkipped,
+    run: (ctx) => snapshotVerify(ctx, { owed: true }), commit: "ballot: crossing pass" },
   { phase: "ferry", name: "lines-sync", box: "world2/tools/stamp-lines.mjs", when: "store",
     run: (ctx) => officeJob(ctx, "world2/tools/stamp-lines.mjs", ["--sync", "--clone", ctx.t.townClone]) },
   { phase: "ferry", name: "quests", box: "world2/tools/quest-snapshot-run.mjs", when: "store",

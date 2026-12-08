@@ -45,11 +45,11 @@ const GIT_ENV = {
 };
 for (const [k, v] of Object.entries(GIT_ENV)) process.env[k] ??= v;
 
+// POS-1320: the ferry's ExecStart runs deploy/ferry-crossing.sh, and that script is the crossing
 function ferryPayload() {
   const line = unit("postmark-ferry.service").replace(/\\\n/g, " ").split("\n").find((l) => l.startsWith("ExecStart="));
-  const m = /\/bin\/sh -c '([^']*)'\s*$/.exec(line ?? "");
-  assert.ok(m, "the ferry's ExecStart is no longer `flock … /bin/sh -c '<script>'`");
-  return m[1];
+  assert.equal(line, "ExecStart=/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh", "the ferry's ExecStart is no longer the crossing script");
+  return unit("ferry-crossing.sh");
 }
 
 // ── the units, as text ──────────────────────────────────────────────────────
@@ -59,7 +59,8 @@ test("the sandbox unit: meepo with no environment, no network, and only the clon
   assert.deepEqual(s.filter((l) => /^(EnvironmentFile|Environment|LoadCredential|SetCredential|PassEnvironment|DynamicUser)=/.test(l)), [],
     "nothing hands a town tool a key or a token");
   for (const line of [
-    "ExecStart=/usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs serve --clone /srv/postmark-office/town-clone --in-unit",
+    // POS-1320: and the crossing's snapshot, for its one job (verify-snapshot)
+    "ExecStart=/usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs serve --clone /srv/postmark-office/town-clone --snapshot /srv/postmark-office/crossing-snapshot/tree --in-unit",
     "SystemCallFilter=~@keyring", "PrivateIPC=yes",
     "StandardInput=socket", "StandardOutput=socket", "User=meepo", "Group=meepo",
     // Truey's F1 on #1048: as plain meepo, /proc/<pid>/environ and /proc/<pid>/root of every meepo process
@@ -80,6 +81,12 @@ test("the sandbox unit: meepo with no environment, no network, and only the clon
       "BindReadOnlyPaths=/srv/postmark-office/src/town-tool.mjs", "BindReadOnlyPaths=/srv/postmark-office/src/stamp-verify-pinned.mjs",
       "BindReadOnlyPaths=/srv/postmark-office/src/town-pins"],
     "under /srv it sees this tool, the clone and the pinned town code, nothing else (not the stamp key, not the credential store)");
+  // POS-1320 (Wright's settlement, condition 2): the snapshot comes in READ-ONLY, the one optional bind under /srv, and
+  // nothing else of the unit changes for it (the pins above and below are the installed unit's)
+  assert.deepEqual(s.filter((l) => /^(BindPaths|BindReadOnlyPaths|ReadWritePaths|ReadOnlyPaths)=-?\/srv\/postmark-office\/crossing-snapshot/.test(l)),
+    ["BindReadOnlyPaths=-/srv/postmark-office/crossing-snapshot/tree"], "the snapshot's tree alone, read-only; not its commit file, not writable");
+  assert.deepEqual(s.filter((l) => /^(BindPaths|BindReadOnlyPaths|ReadWritePaths)=-/.test(l)),
+    ["BindReadOnlyPaths=-/srv/postmark-office/crossing-snapshot/tree"], "no other optional path came in with it");
   const etc = s.filter((l) => /^BindReadOnlyPaths=\/etc/.test(l)).join(" ");
   for (const word of etc.replace(/^BindReadOnlyPaths=/, "").split(/\s+/)) {
     assert.match(word, /^-?\/etc\/(passwd|group|nsswitch\.conf|ld\.so\.cache|localtime)$/, `${word} is not on /etc's allowlist`);
@@ -96,13 +103,17 @@ test("the socket: the box's path, one unit per connection, meepo's alone", () =>
 test("the ferry's chain runs the three town tools through the sandbox, and none of them itself", () => {
   const p = ferryPayload();
   const client = "/usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs";
-  assert.ok(p.includes(`wstage=ferry && cd "$TOWN_CLONE" && ${client} ferry --clone "$TOWN_CLONE" --report "$wreport" && `),
+  assert.ok(p.includes(`stage ferry && cd "$TOWN_CLONE" && ${client} ferry --clone "$TOWN_CLONE" --report "$wreport" &&\n`),
     "the stage is still named ferry, and the witness still gets its report");
-  assert.ok(p.includes(`else ${client} verify --clone "$TOWN_CLONE"; fi`), "both verifies go through the sandbox");
+  // POS-1320: both verifies go through the sandbox, as its snapshot job, the owed one too (no direct stamp-verify-owed CLI)
+  assert.ok(p.includes(`then ${client} verify-snapshot --snapshot "$VTREE" --owed\n`), "the owed verify goes through the sandbox");
+  assert.ok(p.includes(`else ${client} verify-snapshot --snapshot "$VTREE"; fi`), "both verifies go through the sandbox");
+  assert.doesNotMatch(p, /town-tool-sandbox\.mjs verify --clone/, "no verify of the live clone is left in the crossing");
+  assert.doesNotMatch(p, /stamp-verify-owed\.mjs|stamp-verify-pinned\.mjs/, "no verifier runs in the ferry's own process, owed or pinned");
   assert.ok(p.includes(`${client} quests --clone "$TOWN_CLONE"`), "the quest snapshot goes through the sandbox");
   assert.doesNotMatch(p, /\bnode tools\/(ferry|stamp-verify|quest-progress)\.mjs/, "no town tool of these three runs in the ferry's process");
-  assert.match(p, /node \/srv\/postmark-office\/src\/town-tool\.mjs run stamp-mint\.mjs --clone "\$TOWN_CLONE" -- --append --key/,
-    "the git-mode mint still runs here, outside the sandbox (it holds the key), as the office's pinned copy (POS-994 /b)");
+  assert.match(p, /node \/srv\/postmark-office\/src\/town-tool\.mjs run stamp-mint\.mjs --clone "\$WORK" -- --append --key/,
+    "the git-mode mint still runs here, outside the sandbox (it holds the key), as the office's pinned copy (POS-994 /b), on the plan's clone");
   assert.equal(p.split('clean -fdxq -- WHITE_PAGES TOWN_BULLETIN').length - 1, 2,
     "the undo and the opening pair both clean the two writable directories, ignored files too (Truey's F4)");
   assert.doesNotMatch(p, /clean -fdq -- WHITE_PAGES[;& ]/, "no clean that leaves ignored files behind");
@@ -111,7 +122,9 @@ test("the ferry's chain runs the three town tools through the sandbox, and none 
 });
 
 test("the tools' command lines are fixed, and the ferry's is --no-git", () => {
-  assert.deepEqual(Object.keys(TOOLS).sort(), ["ferry", "quests", "verify"]);
+  assert.deepEqual(Object.keys(TOOLS).sort(), ["ferry", "quests", "verify", "verify-snapshot"]);
+  // POS-1320: the same pinned verifier, the same empty argv and no writes, run on the crossing's snapshot instead of the clone
+  assert.deepEqual(TOOLS["verify-snapshot"], { pinned: "stamp-verify.mjs", args: [], writes: [], snapshot: true });
   assert.deepEqual(TOOLS.ferry.argv.slice(0, 2), ["tools/ferry.mjs", "--no-git"]);
   // POS-994: the verify and the quests are the office's pinned copies, their argv built by the loader's check
   assert.deepEqual(TOOLS.verify, { pinned: "stamp-verify.mjs", args: [], writes: [] });

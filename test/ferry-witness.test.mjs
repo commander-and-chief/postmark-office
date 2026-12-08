@@ -312,10 +312,11 @@ test("A REFUSED CROSSING is witnessed too: the stage it stopped at, its exit, af
   const fx = fixture();
   const r = runFerry(fx, { ...CONFIGURED(fx), STUB_APPEND: "a minted row the verify refuses: RED" });
   assert.equal(r.status, 1, "the crossing's own refusal is unchanged");
-  assert.ok(r.calls.includes("mint"), "the refused step wrote first, so the clone was dirty when it refused");
+  assert.ok(r.calls.includes("mint"), "the refused step wrote first");
   assert.match(r.witness[1], /^witness owe-mail .* --exit 1 --stage verify .*\[clean clone\]$/, r.calls.join("\n"));
   assert.match(r.witness[2], /^witness publish /);
-  assert.match(r.stderr, /a gate refused \(exit 1\)/);
+  // POS-1320: the mint wrote the plan's copy, verified off the lock, so the refusal is the crossing's stop at verify, not an undo
+  assert.match(r.stderr, /\[ferry\] the crossing stopped \(exit 1\) at stage verify/);
 });
 
 test("A CROSSING REFUSED AT THE DRAIN names the drain, before any mail moved", { skip }, () => {
