@@ -10,7 +10,8 @@
 //   1. "The snapshot is made by the Office's own script while it holds the lock, from the committed record only, and it names the
 //      commit it was taken at." deploy/ferry-crossing.sh runs this under town.lock; the bytes come from `git archive <commit>`
 //      (the commit's tree, never the working tree), and <dest>/../commit names the commit.
-//   2. "Inside the sandbox it is read-only." deploy/postmark-town-tool@.service binds <dest> read-only and nothing else changes.
+//   2. "Inside the sandbox it is read-only." The snapshot profile, deploy/postmark-town-verify-snapshot@.service, binds <dest>
+//      read-only IN PLACE OF the clone, which it does not bind at all (#1363 F1); its other lines are postmark-town-tool@'s.
 //   3. "The smallest input that lets both verifies run, and nothing else from the clone." INPUT below: the paths the pinned
 //      stamp-verify reads, measured (POS-1320: the verifier's every read on the town clone, traced), and its pinned closure, which
 //      the sandbox's pin check hashes before it runs anything. The room folders under WHITE_PAGES come as EMPTY directories but
@@ -20,6 +21,9 @@
 //
 // What the crossing then lays over it, before each verify, is the candidate it verifies: the plan's ledger, the one verify input a
 // mint or a ballot changes (a ballot's receipt is mail, which the verifier does not read). Nothing else is ever copied in.
+//
+// A selected path the commit holds as anything but a regular file (a symlink, mode 120000) refuses the whole cut, before anything
+// is unpacked (#1363): nothing in the snapshot, nor the ledger the crossing lays over it, can point outside it.
 //
 // Exit 0 with the snapshot made and named, 1 refused (nothing left at <dest>), 2 bad arguments.
 
@@ -68,9 +72,15 @@ export function makeSnapshot({ clone, commit, dest, pins = readPins() }) {
   rmSync(dest, { recursive: true, force: true });
   rmSync(name, { force: true });
   try {
-    const tracked = git(clone, ["ls-tree", "-r", "-z", "--name-only", sha], { encoding: "utf8" }).split("\0").filter(Boolean);
-    const paths = inputPaths(tracked, verifierClosure(pins));
+    // `<mode> <type> <object>\t<path>`: the mode is how the commit holds each path
+    const entries = new Map(git(clone, ["ls-tree", "-r", "-z", sha], { encoding: "utf8" }).split("\0").filter(Boolean)
+      .map((e) => { const tab = e.indexOf("\t"); return [e.slice(tab + 1), e.slice(0, e.indexOf(" "))]; }));
+    const paths = inputPaths([...entries.keys()], verifierClosure(pins));
     for (const p of verifierClosure(pins)) if (!paths.includes(p)) throw new Error(`the commit holds no ${p}: the pinned verifier could not run`);
+    // ONLY REGULAR FILES (#1363): a selected path the commit holds as a symlink (120000) or anything but a file is refused here,
+    // before anything is unpacked, so neither the unpack nor the crossing's overlay of the plan's ledger can follow one
+    const odd = paths.filter((p) => !["100644", "100755"].includes(entries.get(p)));
+    if (odd.length) throw new Error(`the commit holds ${odd.slice(0, 5).map((p) => `${p} (mode ${entries.get(p)})`).join(", ")} as no regular file: no snapshot is cut from it`);
     mkdirSync(dest, { recursive: true });
     // the commit's own bytes, never the working tree's: git archive reads the tree of <sha>
     const tar = git(clone, ["archive", "--format=tar", sha, "--", ...paths]);

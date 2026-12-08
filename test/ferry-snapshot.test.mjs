@@ -34,15 +34,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { pinnedTown, pinTown } from "./helpers/pinned-town.mjs";
-import { DECOY_ENV } from "./helpers/town-tool-socket.mjs";
+import { DECOY_ENV, startSnapshotSocket, stopToolSockets } from "./helpers/town-tool-socket.mjs";
 import { makeSnapshot, verifierClosure } from "../tools/ferry-snapshot.mjs";
 import { checkRequest } from "../tools/town-tool-sandbox.mjs";
+import { snapshotVerifies } from "../tools/ballot-pass-run.mjs";
 import { readPins } from "../src/town-tool.mjs";
 
 const OFFICE = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOOL = join(OFFICE, "tools", "town-tool-sandbox.mjs");
 const scratch = tempDir("postmark-ferry-snapshot-");
-after(() => { try { rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); } catch { /* litter */ } });
+after(() => { stopToolSockets(); try { rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); } catch { /* litter */ } });
 
 const GIT_ENV = {
   GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@postmark.invalid",
@@ -147,6 +148,34 @@ test("the snapshot is the NAMED commit's bytes, never the working tree's, and it
   assert.equal(readFileSync(join(dirname(dest), "commit"), "utf8"), `${first}\n`);
 });
 
+// #1363: a selected path the commit holds as a SYMLINK is refused before anything is unpacked, so neither the unpack nor the overlay
+// of the plan's ledger can write or read through it. Bounded input validation of the snapshot's own paths: a link elsewhere in the
+// clone is simply not selected. THE CAN-FAIL FLIP: drop the mode check in makeSnapshot (the decoy is written through, or the cut
+// goes on).
+test("a committed symlink at a selected path refuses the cut before anything is unpacked; the decoy outside stays untouched", () => {
+  for (const at of ["WHITE_PAGES/stamp-ledger.md", "WHITE_PAGES/pot-commons.json", "WHITE_PAGES/alice/ADDRESS.md", "tools/households.json"]) {
+    const repo = town();
+    const decoy = join(fresh("decoy"), "outside.md");
+    write(dirname(decoy), { "outside.md": "the decoy, outside the snapshot\n" });
+    rmSync(join(repo, at));
+    symlinkSync(decoy, join(repo, at));
+    commitAll(repo, `${at} is a link`);
+    assert.equal(git(repo, "ls-tree", "HEAD", at).split(" ")[0], "120000", "the commit holds it as a link");
+    const dest = join(fresh("snap"), "tree");
+    assert.throws(() => makeSnapshot({ clone: repo, commit: "HEAD", dest }), new RegExp(`${at.replace(/[.]/g, "\\.")} \\(mode 120000\\)`), at);
+    assert.equal(existsSync(dest), false, `${at}: nothing unpacked`);
+    assert.equal(existsSync(join(dirname(dest), "commit")), false, `${at}: and nothing named`);
+    assert.equal(readFileSync(decoy, "utf8"), "the decoy, outside the snapshot\n", `${at}: the decoy is untouched`);
+  }
+  // a link the verifier never reads is not selected: the cut goes on without it
+  const repo = town();
+  symlinkSync("/etc/passwd", join(repo, "WHITE_PAGES/alice/elsewhere.md"));
+  commitAll(repo, "a link in a room");
+  const dest = join(fresh("snap"), "tree");
+  makeSnapshot({ clone: repo, commit: "HEAD", dest });
+  assert.equal(existsSync(join(dest, "WHITE_PAGES/alice/elsewhere.md")), false);
+});
+
 test("a commit the pinned verifier could not run from leaves no snapshot and no name", () => {
   const repo = fresh("bare-town");
   mkdirSync(repo, { recursive: true });
@@ -172,6 +201,12 @@ test("checkRequest serves the snapshot to verify-snapshot alone, and the clone t
     assert.throws(() => checkRequest({ tool, clone: snap }, own, snap), /serves the clone at/, `${tool} is never served the snapshot`);
   }
   assert.throws(() => checkRequest({ tool: "verify-snapshot", clone: snap, env: { GH_TOKEN: "x" } }, own, snap), /not passed/);
+  // #1363 F1, the two profiles: the snapshot profile holds no clone and serves no clone job; the clone profile holds no snapshot
+  assert.deepEqual(checkRequest({ tool: "verify-snapshot", clone: snap }, null, snap), { tool: "verify-snapshot", env: {} });
+  for (const tool of ["ferry", "verify", "quests"]) {
+    for (const clone of [own, snap]) assert.throws(() => checkRequest({ tool, clone }, null, snap), /serves no clone/, `the snapshot profile never runs ${tool}`);
+  }
+  assert.throws(() => checkRequest({ tool: "verify-snapshot", clone: snap }, own, null), /holds no crossing snapshot/, "the clone profile never runs the snapshot job");
 });
 
 // ── condition 5: the verifier, given a snapshot, sees no office env and reaches no network ─
@@ -212,10 +247,14 @@ async function probeTown() {
   return { repo: realpathSync(repo), snap: realpathSync(dest), pinsDir };
 }
 
-/** The real serve, over `clone` with `snapshot`, started with the decoys; `wrap` runs it in a namespace. */
-function serveOnce({ repo, snap, pinsDir }, request, { wrap = [] } = {}) {
+/**
+ * The real serve, started with the decoys; `wrap` runs it in a namespace. The snapshot profile by default, as
+ * postmark-town-verify-snapshot@.service starts it (`serve --snapshot <tree>`, no clone named: #1363 F1); `profile: "clone"` is
+ * postmark-town-tool@.service's (`serve --clone <clone>`).
+ */
+function serveOnce({ repo, snap, pinsDir }, request, { wrap = [], profile = "snapshot" } = {}) {
   return new Promise((resolve, reject) => {
-    const argv = [process.execPath, TOOL, "serve", "--clone", repo, "--snapshot", snap];
+    const argv = [process.execPath, TOOL, "serve", ...(profile === "clone" ? ["--clone", repo] : ["--snapshot", snap])];
     const [cmd, ...args] = [...wrap, ...argv];
     const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...DECOY_ENV, TOWN_PINS_DIR: pinsDir } });
     let out = "", err = "";
@@ -240,11 +279,27 @@ test("given a snapshot, the verifier sees PATH, HOME and TOWN_TZ alone, runs in 
   assert.equal(s.cwd, t.snap);
   assert.deepEqual(s.sees, [], "no env file, no letter, no .git: the snapshot holds none");
   assert.match(Buffer.from(r.answer.out, "base64").toString(), /✓ stamp-ledger verifies/);
-  // the clone is never what the snapshot job runs on, and a clone job is never served the snapshot
-  for (const req of [{ tool: "verify-snapshot", clone: t.repo }, { tool: "verify", clone: t.snap }]) {
+  // the clone is never what the snapshot job runs on, and the snapshot profile runs no clone job, on either path
+  for (const req of [{ tool: "verify-snapshot", clone: t.repo }, { tool: "verify", clone: t.snap }, { tool: "verify", clone: t.repo }, { tool: "ferry", clone: t.repo }]) {
     const no = await serveOnce(t, req);
     assert.deepEqual([no.code, no.answer.ok, no.answer.stage], [1, false, "sandbox"], JSON.stringify(req));
   }
+  // and the clone profile never runs the snapshot job
+  const fromClone = await serveOnce(t, { tool: "verify-snapshot", clone: t.snap }, { profile: "clone" });
+  assert.deepEqual([fromClone.code, fromClone.answer.stage], [1, "sandbox"]);
+  assert.match(fromClone.answer.why, /holds no crossing snapshot/);
+});
+
+test("serve is one profile: --clone or --snapshot, never both and never neither, and the snapshot profile with no snapshot refuses by name (#1363 F1)", { skip: posix }, async () => {
+  const t = await probeTown();
+  for (const argv of [["serve", "--clone", t.repo, "--snapshot", t.snap], ["serve"]]) {
+    const r = spawnSync(process.execPath, [TOOL, ...argv], { encoding: "utf8", input: "{}", env: DECOY_ENV });
+    assert.equal(r.status, 2, `${argv.join(" ")}: ${r.stderr}`);
+  }
+  // no crossing in progress: the unit's "-" bind leaves no snapshot, and the job refuses, saying so, before anything runs
+  const none = await serveOnce({ ...t, snap: join(fresh("none"), "tree") }, { tool: "verify-snapshot", clone: t.snap });
+  assert.deepEqual([none.code, none.answer.stage], [1, "sandbox"]);
+  assert.match(none.answer.why, /holds no crossing snapshot/);
 });
 
 test("given a snapshot whose verifier is not the pinned copy, serve stops on the pin and runs nothing", { skip: posix }, async () => {
@@ -298,7 +353,7 @@ const b64 = (s) => Buffer.from(s).toString("base64");
 function client(snap, socketPath, { owed = false, env = {} } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [TOOL, "verify-snapshot", "--snapshot", snap, ...(owed ? ["--owed"] : [])],
-      { stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH, TOWN_TOOL_SOCKET: socketPath, ...env } });
+      { stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH, TOWN_VERIFY_SNAPSHOT_SOCKET: socketPath, ...env } });
     let out = "", err = "";
     child.stdout.on("data", (c) => { out += c; });
     child.stderr.on("data", (c) => { err += c; });
@@ -347,4 +402,85 @@ test("--owed reads the sandbox's answer through the pure classifier: owed alone 
       assert.equal(/behind the mail and nothing else/.test(r.out), code === 0, `${what}: only owed alone is read as owed`);
     } finally { await s.close(); }
   }
+});
+
+// ── #1363: the ballot plan's per-stake verify runs in the snapshot profile too ─
+//
+// tools/ballot-pass-run.mjs § snapshotVerifies, the verify `--plan --snapshot` gives the plan: the plan's ledger after the stake laid
+// over the crossing's snapshot, and the same strict pinned verifier run there by the real serve's snapshot profile (a stand-in of
+// its socket here), never in the office's process. Its stub verifier reads the laid-over ledger, so a forged line is red.
+// THE CAN-FAIL FLIPS: have snapshotVerifies run the verifier itself (the no-socket case goes green), skip the overlay (the forged
+// case goes green), or follow a link (a decoy is written).
+const LEDGER_LIB = `import { readFileSync } from "node:fs";
+import { join } from "node:path";
+export function verifyStampLedger(repo) {
+  const t = readFileSync(join(repo, "WHITE_PAGES", "stamp-ledger.md"), "utf8");
+  return t.includes("FORGED") ? { ok: false, problems: ["line 3: signature does not verify"] } : { ok: true, lines: t.split("\\n").length - 1, minted: 0, notes: [] };
+}
+`;
+function stakeTown() {
+  const repo = fresh("stake-town");
+  mkdirSync(repo, { recursive: true });
+  write(repo, { ...INPUTS, "tools/stamp-verify.mjs": LEDGER_LIB, "tools/stamp-pubkey.pem": "a stub public key\n" });
+  git(repo, "init", "-q");
+  commitAll(repo, "stake town");
+  const pinsDir = pinTown(repo);
+  const snap = join(fresh("snap"), "tree");
+  makeSnapshot({ clone: repo, commit: "HEAD", dest: snap, pins: readPins(pinsDir) });
+  // the plan's working clone: its ledger is what each stake verifies
+  const work = fresh("work");
+  write(work, { "WHITE_PAGES/stamp-ledger.md": `${INPUTS["WHITE_PAGES/stamp-ledger.md"]}- a planned stake\n` });
+  const sockDir = fresh("sock");
+  mkdirSync(sockDir, { recursive: true });
+  const socketPath = startSnapshotSocket(join(sockDir, "verify-snapshot.sock"), realpathSync(snap), { pinsDir });
+  return { repo, snap: realpathSync(snap), work, socketPath, pinsDir };
+}
+const LEDGER_AT = (d) => join(d, "WHITE_PAGES", "stamp-ledger.md");
+
+test("the plan's per-stake verify lays the stake's ledger over the snapshot and runs the pinned verifier in the snapshot profile, strictly", { skip: posix }, async () => {
+  const t = stakeTown();
+  const verify = snapshotVerifies(t.snap, { socketPath: t.socketPath });
+  const green = await verify(t.work);
+  assert.equal(green.ok, true, green.out);
+  assert.match(green.out, /✓ stamp-ledger verifies/);
+  assert.equal(readFileSync(LEDGER_AT(t.snap), "utf8"), readFileSync(LEDGER_AT(t.work), "utf8"), "what was verified is the stake's ledger");
+  appendFileSync(LEDGER_AT(t.work), "- a FORGED line\n");
+  const red = await verify(t.work);
+  assert.equal(red.ok, false);
+  assert.match(red.out, /signature does not verify/, "held with the verifier's own words, as townVerifies says them");
+  // a pin stop is a failed verification, saying why
+  appendFileSync(join(t.snap, "tools/stamp-verify.mjs"), "// changed upstream\n");
+  const pin = await verify(t.work);
+  assert.equal(pin.ok, false);
+  assert.match(pin.out, /pin|tools\/stamp-verify\.mjs/);
+});
+
+test("the plan's per-stake verify has no direct route: with no snapshot profile answering, it fails, and nothing ran the verifier", { skip: posix }, async () => {
+  const t = stakeTown();
+  const r = await snapshotVerifies(t.snap, { socketPath: join(fresh("none"), "absent.sock") })(t.work);
+  assert.equal(r.ok, false);
+  assert.match(r.out, /did not answer at .*absent\.sock.*postmark-town-verify-snapshot\.socket/);
+});
+
+test("the plan's per-stake verify never lays a ledger through a link: the decoy outside stays untouched", { skip: posix }, async () => {
+  const t = stakeTown();
+  const verify = snapshotVerifies(t.snap, { socketPath: t.socketPath });
+  const decoy = join(fresh("decoy"), "outside.md");
+  write(dirname(decoy), { "outside.md": "the decoy\n" });
+  const before = readFileSync(LEDGER_AT(t.snap), "utf8");
+  // the stake's ledger a link: nothing is read through it
+  const work = fresh("work-link");
+  mkdirSync(join(work, "WHITE_PAGES"), { recursive: true });
+  symlinkSync(decoy, LEDGER_AT(work));
+  const a = await verify(work);
+  assert.equal(a.ok, false);
+  assert.match(a.out, /is a symlink/);
+  assert.equal(readFileSync(LEDGER_AT(t.snap), "utf8"), before, "the snapshot's ledger is as it was");
+  // the snapshot's ledger a link: nothing is written through it
+  rmSync(LEDGER_AT(t.snap));
+  symlinkSync(decoy, LEDGER_AT(t.snap));
+  const b = await verify(t.work);
+  assert.equal(b.ok, false);
+  assert.match(b.out, /is a symlink/);
+  assert.equal(readFileSync(decoy, "utf8"), "the decoy\n", "the decoy is untouched");
 });

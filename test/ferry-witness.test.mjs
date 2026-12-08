@@ -29,7 +29,7 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import { fileURLToPath } from "node:url";
 import { sealSkip, startSealSocket, stopSealSockets } from "./helpers/seal-socket.mjs";
 import { MODULES, collect, manifest } from "../tools/town-pins.mjs";
-import { startToolSocket, stopToolSockets } from "./helpers/town-tool-socket.mjs";
+import { startSnapshotSocket, startToolSocket, stopToolSockets } from "./helpers/town-tool-socket.mjs";
 
 const OFFICE = join(dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = tempDir("postmark-ferry-witness-");
@@ -76,11 +76,14 @@ export function verifyStampLedger() { return { ok: true, lines: 1, minted: 0, no
 `,
   // The mint appends to the working-tree ledger, uncommitted, as the real one does
   // before its verify; a RED row then leaves the clone dirty when verify refuses.
+  // POS-1320: STUB_OTHER_WRITER lands another writer's commit in the SHARED clone while the crossing plans off the lock, every time.
   "tools/stamp-mint.mjs": `
 import { appendFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { call } from "./stub-calls.mjs";
 call("mint");
 if (process.env.STUB_APPEND) appendFileSync("${LEDGER}", process.env.STUB_APPEND + "\\n");
+if (process.env.STUB_OTHER_WRITER) execFileSync("git", ["-C", process.env.TOWN_CLONE, "commit", "-q", "--allow-empty", "-m", "another writer"]);
 `,
   // The ferry's shell-facing contract here: it is passed --report <path>, and
   // writes what it did there (town tools/ferry.mjs § the crossing's report).
@@ -236,9 +239,12 @@ function runFerry(fx, extra = {}) {
   fx.sealSocket ??= startSealSocket(join(fx.root, "seal.sock"));
   // the sandbox checks the clone against THIS fixture's pins, as the box's checks prod's (POS-994)
   fx.toolSocket ??= startToolSocket(join(fx.root, "tool.sock"), fx.town, { pinsDir: join(fx.office, "src", "town-pins") });
+  // POS-1320 (#1363 F1): the verifies' own profile, serving the crossing's snapshot and no clone
+  fx.snapshotSocket ??= startSnapshotSocket(join(fx.root, "verify-snapshot.sock"), join(dirname(fx.town), "crossing-snapshot", "tree"),
+    { pinsDir: join(fx.office, "src", "town-pins") });
   writeFileSync(join(fx.root, "seal-ctl.json"), JSON.stringify({ calls: join(fx.root, "calls.txt"), verifyExit: extra.STUB_SEAL_VERIFY_EXIT }));
   const script = ferryScript(fx);
-  const env = { ...process.env, ...GIT_ENV, TOWN_PINS_DIR: "", TOWN_CLONE: fwd(fx.town), TOWN_LOCK: fwd(join(fx.root, "town.lock")), STUB_CALLS: join(fx.root, "calls.txt"), INVOCATION_ID: "inv-1", TOWN_SEAL_SOCKET: fx.sealSocket, TOWN_TOOL_SOCKET: fx.toolSocket, ...extra };
+  const env = { ...process.env, ...GIT_ENV, TOWN_PINS_DIR: "", TOWN_CLONE: fwd(fx.town), TOWN_LOCK: fwd(join(fx.root, "town.lock")), STUB_CALLS: join(fx.root, "calls.txt"), INVOCATION_ID: "inv-1", TOWN_SEAL_SOCKET: fx.sealSocket, TOWN_TOOL_SOCKET: fx.toolSocket, TOWN_VERIFY_SNAPSHOT_SOCKET: fx.snapshotSocket, ...extra };
   writeFileSync(join(fx.root, "orders.json"), JSON.stringify(Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith("STUB_")))));
   const res = spawnSync(SH, [script], { cwd: fx.office, encoding: "utf8", timeout: 120000, env });
   const calls = existsSync(join(fx.root, "calls.txt")) ? readFileSync(join(fx.root, "calls.txt"), "utf8").trim().split("\n") : [];
@@ -306,6 +312,21 @@ test("A CLEAN CROSSING is owed with its stage and exit, from a clean clone, and 
   assert.equal(r.witness[1], `witness owe-mail --repo ${fwd(fx.town)} --owed ${env.WITNESS_OWED} --attempt ferry-inv-1 --exit 0 --stage done --ferry-report ${report} [clean clone]`);
   assert.equal(r.witness[2], `witness publish --repo ${fwd(fx.town)} --owed ${env.WITNESS_OWED} --key ${env.WITNESS_KEY} [clean clone]`);
   assert.equal(r.calls.at(-1), r.witness[2], "the witness is the last thing the crossing does");
+});
+
+// #1363 L1: a crossing whose record kept moving lands neither its mint nor its ballots. Its delivery, quests and seal stand and
+// it exits 0 as before, but its witness must not read like a landed one (the week's witness is judged on these records).
+// THE CAN-FAIL FLIP: end every crossing with `stage done` (this goes red; the clean crossing above keeps `done`).
+test("AN OVERTAKEN CROSSING is witnessed as overtaken, not done: its mint never landed, though its quests and seal ran (#1363 L1)", { skip: fskip }, () => {
+  const fx = fixture();
+  const env = CONFIGURED(fx);
+  const r = runFerry(fx, { ...env, STUB_APPEND: "mint row 2", STUB_OTHER_WRITER: "1" });
+  assert.equal(r.status, 0, `the delivery stands, as before: ${r.stderr}`);
+  assert.match(r.stderr, /nothing landed, and the crossing does not verify again \(attempt 3 of 3\)/);
+  assert.equal(r.calls.filter((c) => c === "mint").length, 4, `planned four times, landed none: ${r.calls.join(", ")}`);
+  assert.ok(r.calls.includes("seal") && r.calls.includes("seal-verify"), "the quests and the seal still ran");
+  assert.match(r.witness[1], /^witness owe-mail --repo \S+ --owed \S+ --attempt ferry-inv-1 --exit 0 --stage overtaken --ferry-report \S+ \[clean clone\]$/, r.calls.join("\n"));
+  assert.doesNotMatch(readFileSync(join(fx.town, LEDGER), "utf8"), /mint row 2/, "no planned row landed");
 });
 
 test("A REFUSED CROSSING is witnessed too: the stage it stopped at, its exit, after the clone is put back; the exit stays the refusal's", { skip }, () => {

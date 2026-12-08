@@ -68,20 +68,9 @@ Description=Postmark town tools — one sandboxed town tool, for the ferry (POS-
 # NOT run here: the git-mode mint (tools/stamp-mint.mjs --append --key) in the
 # ferry and in the keep tick, and tools/witness-chain.mjs, all of which hold a
 # key (POS-994's B, Darko's call).
-#
-# THE CROSSING'S SNAPSHOT (POS-1320; Wright's settlement of 2026-12-08 03:25Z: "may
-# the keyless crossing sandbox take a bounded, read-only snapshot as its input, so the
-# ferry's verifies run with the town's lock released? Yes … A direct runner outside
-# the sandbox is not approved"). The ferry cuts it under town.lock from one commit
-# (tools/ferry-snapshot.mjs: the pinned verifier's inputs and closure, nothing else
-# from the clone) at /srv/postmark-office/crossing-snapshot/tree, and its one job,
-# verify-snapshot, runs the same pinned verifier THERE. It is bound READ-ONLY below
-# (the "-": a crossing not in progress leaves none, and only that job then refuses).
-# Every other line of this unit is the same for it: no environment file, TOWN_TZ
-# alone, no network, the private users, the /etc allowlist.
 
 [Service]
-ExecStart=/usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs serve --clone /srv/postmark-office/town-clone --snapshot /srv/postmark-office/crossing-snapshot/tree --in-unit
+ExecStart=/usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs serve --clone /srv/postmark-office/town-clone --in-unit
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
@@ -96,7 +85,6 @@ BindReadOnlyPaths=/srv/postmark-office/src/stamp-verify-pinned.mjs
 BindReadOnlyPaths=/srv/postmark-office/src/town-pins
 BindPaths=/srv/postmark-office/town-clone/WHITE_PAGES
 BindPaths=/srv/postmark-office/town-clone/TOWN_BULLETIN
-BindReadOnlyPaths=-/srv/postmark-office/crossing-snapshot/tree
 TemporaryFileSystem=/etc:ro
 BindReadOnlyPaths=/etc/passwd /etc/group /etc/nsswitch.conf /etc/ld.so.cache -/etc/localtime
 TemporaryFileSystem=/run:ro

@@ -29,7 +29,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, chmodSync } from "node:fs";
 import { copyTownTools } from "./helpers/town-tools.mjs";
 import { pinTown } from "./helpers/pinned-town.mjs";
 import { join, resolve, dirname } from "node:path";
@@ -651,7 +651,7 @@ test("10 · POS-1320: planned on a snapshot and landed in rounds, the pass write
   assert.equal(git(shared, "status", "--porcelain"), "", "each ballot landed by the pen");
   assert.equal(verifies(shared).status, 0);
   assert.equal((await check(shared)).equal, true);
-  assert.equal((await planBallotPass(snapshotOf(shared), PEM, "2026-10-01", { planDir: planDirOf() })).items.length, 0, "a letter is read once");
+  assert.equal((await planBallotPass(snapshotOf(shared), PEM, "2026-10-01", { planDir: planDirOf(), verify: countingVerify([]) })).items.length, 0, "a letter is read once");
 });
 
 test("11 · POS-1320: a ballot that moved after the plan lands nothing: no vote, no line, no receipt, and the next crossing reads it again", async () => {
@@ -661,7 +661,7 @@ test("11 · POS-1320: a ballot that moved after the plan lands nothing: no vote,
   await ingestBallotFiles(shared, { hand: "keemin" });
   const before = { head: git(shared, "rev-parse", "HEAD").trim(), ledger: ledger(shared) };
   const dir = planDirOf();
-  const plan = await planBallotPass(snapshotOf(shared), PEM, "2026-10-01", { planDir: dir });
+  const plan = await planBallotPass(snapshotOf(shared), PEM, "2026-10-01", { planDir: dir, verify: countingVerify([]) });
   assert.equal(plan.items.length, 1);
   // another household's vote lands between the plan and the landing (the live door, while the crossing verified)
   const { officeWrite } = await import("../src/world2-pen.mjs");
@@ -691,7 +691,7 @@ for (const [label, on] of [["the switch off", false], ["STAMP_LINES=store", true
   const { officeWrite, officeRead } = await import("../src/world2-pen.mjs");
   if (on) { await q("DELETE FROM stamp_lines"); await officeWrite((c) => syncStampLinesVia(c, shared), { env }); }
   const dir = planDirOf();
-  const plan = await planBallotPass(snapshotOf(shared), PEM, "2026-10-01", { planDir: dir, env });
+  const plan = await planBallotPass(snapshotOf(shared), PEM, "2026-10-01", { planDir: dir, env, verify: countingVerify([]) });
   assert.equal(plan.items.length, 1);
   // a stake on ANOTHER ballot lands at the door meanwhile: the shared ledger and the store's chain both move, this ballot does not
   const door = spawnSync(process.execPath, [join(ROOT, "src", "stake-exec.mjs"),
@@ -727,4 +727,112 @@ test("13 · POS-1320: a stake the snapshot's verify refuses is HELD, and the sna
   const lines = ledger(snap).slice(arrived.length).split("\n").filter(Boolean);
   assert.ok(lines.every((l) => l.includes("wright")), `only the planned stake's lines follow the arrival: ${lines.join(" | ")}`);
   assert.equal(readdirSync(join(snap, "WHITE_PAGES", "postmaster", "outbox")).length, 1, "the held stake's receipt was taken back");
+});
+
+// #1363 F2 (Truey's executed reproduction, review of 188cf510): a stake whose verify THROWS, not answers, after its lines were
+// signed onto the snapshot. Before the fix the plan held the letter but kept its signed stake and vote-mint lines, the next planned
+// stake carried them into the town's ledger with no vote and no receipt, and the letter was never read again.
+// THE CAN-FAIL FLIP: drop the catch in stakeInStore's planned span and planBallotPass's takeBack (this goes red on the ledger).
+test("13b · #1363 F2: a stake whose verify THROWS leaves nothing: no orphan line, vote or receipt, the next stake carries none, and the letter is read again", async () => {
+  const t = "throw-plan";
+  const shared = town(t, { cap: 12 });
+  writeBallot(shared, "throw-plan-2");
+  lettersTo(shared, t, [["rei-x", "rei", "lumen", "2"]]);
+  lettersTo(shared, "throw-plan-2", [["wright-x", "wright", "lumen", "2"]]);
+  await ingestBallotFiles(shared, { hand: "keemin" });
+  const snap = snapshotOf(shared);
+  const arrived = ledger(snap);
+  let first = true;
+  const verify = async (repo) => { if (first) { first = false; throw new Error("the verifier could not be started"); } return countingVerify([])(repo); };
+  const dir = planDirOf();
+  const plan = await planBallotPass(snap, PEM, "2026-10-01", { planDir: dir, verify });
+  assert.deepEqual(plan.held.map((h) => h.letter), ["rei-x"], "the letter whose verify threw is held");
+  assert.deepEqual(plan.items.map((i) => [i.letter, i.kind]), [["wright-x", "stake"]]);
+  const planned = ledger(snap).slice(arrived.length).split("\n").filter(Boolean);
+  assert.ok(planned.length > 0 && planned.every((l) => !/\brei\b/.test(l)), `no line of rei's follows the arrival: ${planned.join(" | ")}`);
+  assert.deepEqual(readdirSync(join(snap, "WHITE_PAGES", "postmaster", "outbox")).filter((f) => f.includes("rei")), [], "nor rei's receipt");
+
+  const l = await landBallotPlan(shared, plan, dir);
+  assert.deepEqual([l.landed, l.receipts, l.held, l.overtaken], [1, 1, [], []]);
+  const landedLines = ledger(shared).slice(arrived.length);
+  assert.doesNotMatch(landedLines, /\brei\b/, "the town's ledger holds no stake or vote-mint of rei's");
+  assert.deepEqual(stakesOf(await votesOf(t)), [], "and the store no vote of rei's");
+  assert.deepEqual(stakesOf(await votesOf("throw-plan-2")).map((s) => [s.handle, s.via]), [["wright", "mail:wright-x"]]);
+  assert.equal(readdirSync(join(shared, "WHITE_PAGES", "postmaster", "outbox")).some((f) => f.includes("rei")), false, "nor a receipt");
+  assert.equal((await check(shared)).equal, true, "the backfill check finds the ledger and the votes equal");
+
+  // the next crossing reads rei's letter again, and it lands whole
+  const dir2 = planDirOf();
+  const next = await planBallotPass(snapshotOf(shared), PEM, "2026-10-01", { planDir: dir2, verify: countingVerify([]) });
+  assert.deepEqual([next.items.map((i) => i.letter), next.held], [["rei-x"], []], "the held letter is retryable");
+  assert.equal((await landBallotPlan(shared, next, dir2)).landed, 1);
+  assert.deepEqual(stakesOf(await votesOf(t)).map((s) => [s.handle, s.via]), [["rei", "mail:rei-x"]]);
+  assert.equal((await check(shared)).equal, true);
+  assert.equal(verifies(shared).status, 0);
+});
+
+const asRoot = process.getuid?.() === 0 ? "a read-only folder does not stop root, so the receipt cannot be made to fail here" : false;
+test("13c · #1363 F2: a stake whose RECEIPT cannot be written leaves nothing either, and plans whole once it can", { skip: process.platform === "win32" ? "POSIX modes" : asRoot }, async () => {
+  const t = "receipt-throw";
+  const shared = town(t, { cap: 12 });
+  lettersTo(shared, t, [["rei-y", "rei", "lumen", "2"]]);
+  await ingestBallotFiles(shared, { hand: "keemin" });
+  const snap = snapshotOf(shared);
+  const arrived = ledger(snap);
+  // the outbox can be listed but not written, so writing the receipt throws (EACCES) after the stake's lines were signed
+  const outbox = join(snap, "WHITE_PAGES", "postmaster", "outbox");
+  mkdirSync(outbox, { recursive: true });
+  chmodSync(outbox, 0o555);
+  let plan;
+  try { plan = await planBallotPass(snap, PEM, "2026-10-01", { planDir: planDirOf(), verify: countingVerify([]) }); }
+  finally { chmodSync(outbox, 0o755); }
+  assert.deepEqual([plan.items, plan.held.map((h) => h.letter)], [[], ["rei-y"]]);
+  assert.equal(ledger(snap), arrived, "the signed lines were put back");
+  const again = await planBallotPass(snap, PEM, "2026-10-01", { planDir: planDirOf(), verify: countingVerify([]) });
+  assert.deepEqual(again.items.map((i) => i.letter), ["rei-y"]);
+  const lines = ledger(snap).slice(arrived.length).split("\n").filter(Boolean);
+  assert.equal(lines.filter((x) => x.includes("stake:receipt-throw")).length, 1, `one stake line, not two: ${lines.join(" | ")}`);
+});
+
+// #1363 M1: the push landed, and the store's COMMIT then failed. The stake is in the town's ledger without its vote: it must be said
+// as stakeInStore says it (landed, do not stake it again, the backfill names it), kept, and never staked or paid twice. The fault
+// is real: a deferred constraint trigger on this ballot's responses that refuses at COMMIT, after the push.
+test("14 · #1363 M1: a store COMMIT that fails after the landing keeps the commit and says it landed unrecorded, never a trip, never staked again", async () => {
+  const t = "commit-fault";
+  const shared = town(t, { cap: 12 });
+  lettersTo(shared, t, [["rei-c", "rei", "lumen", "2"]]);
+  await ingestBallotFiles(shared, { hand: "keemin" });
+  const dir = planDirOf();
+  const plan = await planBallotPass(snapshotOf(shared), PEM, "2026-10-01", { planDir: dir, verify: countingVerify([]) });
+  assert.equal(plan.items.length, 1);
+  writeFileSync(join(dir, "ballot-1.json"), `${JSON.stringify(plan)}\n`);
+  const before = { head: git(shared, "rev-parse", "HEAD").trim(), acts: await ballotActs(t) };
+  await q(`CREATE OR REPLACE FUNCTION pos1320_commit_fault() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.post = TG_ARGV[0] THEN RAISE EXCEPTION 'probe: the store refuses at COMMIT'; END IF; RETURN NULL; END $$`);
+  await q(`CREATE CONSTRAINT TRIGGER pos1320_commit_fault AFTER INSERT ON responses DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION pos1320_commit_fault('${ballotPostId(t)}')`);
+  let cli;
+  try {
+    // the crossing's own call: --land, in its own process
+    cli = spawnSync(process.execPath, [join(ROOT, "tools", "ballot-pass-run.mjs"), "--land", join(dir, "ballot-1.json"), "--town", shared],
+      { encoding: "utf8", env: process.env });
+  } finally {
+    await q("DROP TRIGGER IF EXISTS pos1320_commit_fault ON responses");
+    await q("DROP FUNCTION IF EXISTS pos1320_commit_fault()");
+  }
+  assert.equal(cli.status, 0, `a landed stake is never a trip: ${cli.stderr}`);
+  assert.doesNotMatch(cli.stderr, /tripped/);
+  assert.match(cli.stderr, /LANDED, NOT RECORDED rei-c \(commit [0-9a-f]{40}\): the stake landed in the town's ledger, and the office's record did not take its vote — do not stake it again/);
+  const head = git(shared, "rev-parse", "HEAD").trim();
+  assert.notEqual(head, before.head, "the landed commit is kept");
+  assert.ok(cli.stderr.includes(head), "and named");
+  assert.match(ledger(shared), /stake:commit-fault/, "the stake is in the town's ledger");
+  assert.deepEqual(stakesOf(await votesOf(t)), [], "the store rolled its vote back");
+  assert.equal(await ballotActs(t), before.acts, "and its act");
+  assert.equal(git(shared, "status", "--porcelain", "--untracked-files=all"), "", "the receipt went with the commit");
+  assert.equal((await check(shared)).equal, false, "ballots-backfill --check names it until the backfill records it");
+  // never staked or paid again: the next crossing plans nothing for the letter
+  const next = await planBallotPass(snapshotOf(shared), PEM, "2026-10-01", { planDir: planDirOf(), verify: countingVerify([]) });
+  assert.deepEqual([next.items, next.held], [[], []], "the ledger holds its stake, so the letter is answered");
+  assert.equal(verifies(shared).status, 0);
 });

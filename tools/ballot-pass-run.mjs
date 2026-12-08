@@ -38,7 +38,7 @@
 //
 // Exit 0 unless the machinery itself trips.
 
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, realpathSync, rmSync, copyFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, realpathSync, rmSync, copyFileSync, lstatSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -48,6 +48,7 @@ import { penTransaction } from "../src/write.mjs";
 import { landStamped } from "../src/stamp-lines.mjs";
 import { stakeInStore, landPlannedStake, ballotsWithVotes } from "../src/ballots-store.mjs";
 import { stakesOf } from "../src/ballots.mjs";
+import { runTool } from "./town-tool-sandbox.mjs"; // POS-1320: the plan's per-stake verify, in the snapshot profile
 
 const OFFICE = "postmaster";
 
@@ -144,6 +145,26 @@ function townVerifies(repo) {
   catch (e) { if (isPinStop(e)) return { ok: false, out: e.message }; throw e; }
   const r = spawnSync(process.execPath, argv, { cwd: repo, encoding: "utf8" });
   return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim().split("\n").slice(-3).join(" | ") };
+}
+
+/**
+ * THE PLAN'S PER-STAKE VERIFY, IN THE KEYLESS SANDBOX (POS-1320, #1363): the same strict whole-ledger check as townVerifies, but
+ * run by the snapshot profile (tools/town-tool-sandbox.mjs verify-snapshot, deploy/postmark-town-verify-snapshot@.service), never
+ * in this process's environment. The plan's ledger after this stake is laid over the crossing's read-only snapshot `tree` (the
+ * one verify input a stake changes; its receipt is mail, which the verifier does not read), never through a link, and the pinned
+ * verifier runs there. Strict: no owed tolerance. A pin stop, or a sandbox that does not answer, is a failed verification, saying
+ * why, as townVerifies says a pin stop.
+ */
+export function snapshotVerifies(tree, { socketPath } = {}) {
+  const ledger = (dir) => join(dir, "WHITE_PAGES", "stamp-ledger.md");
+  return async (repo) => {
+    for (const p of [ledger(repo), ledger(tree)])
+      if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) return { ok: false, out: `${p} is a symlink: nothing is laid over the snapshot` };
+    copyFileSync(ledger(repo), ledger(tree));
+    const r = await runTool("verify-snapshot", tree, { echo: false, ...(socketPath ? { socketPath } : {}) });
+    const said = String(r.said ?? "").trim().split("\n").slice(-3).join(" | ");
+    return { ok: r.code === 0, out: r.code === 0 ? said : (r.why ?? (said || `verify-snapshot exited ${r.code}`)) };
+  };
 }
 
 /** The letters the store already holds a vote for, by `mail:<id>`. */
@@ -254,23 +275,35 @@ export async function ballotPassRun(repo, keyPem, date, { env = process.env, ver
 const ledgerOf = (repo) => join(repo, "WHITE_PAGES", "stamp-ledger.md");
 const receiptOf = (repo, file) => (file ? { rel: relative(repo, file).replace(/\\/g, "/"), content: readFileSync(file, "utf8") } : null);
 
-/** Plan this round's ballots on `snapshot`; the ledger after each planned stake is kept in `planDir`. Writes nothing else. */
-export async function planBallotPass(snapshot, keyPem, date, { env = process.env, verify = townVerifies, planDir } = {}) {
+/**
+ * Plan this round's ballots on `snapshot`; the ledger after each planned stake is kept in `planDir`. Writes nothing else. `verify`
+ * has no default (#1363): the crossing's is snapshotVerifies, the sandbox's snapshot profile, and the plan has no direct route.
+ */
+export async function planBallotPass(snapshot, keyPem, date, { env = process.env, verify, planDir } = {}) {
+  if (typeof verify !== "function") throw new Error("planBallotPass needs its verify (the crossing's: snapshotVerifies); it has no direct one");
   const out = { items: [], held: [], deferred: [] };
   const topics = new Set();
   for (const { fm, ballotId, voter } of await pendingBallots(snapshot, env)) {
     if (topics.has(fm.stake_topic)) { out.deferred.push(ballotId); continue; }
     const message = `ballot: crossing pass (${ballotId})`;
     let receiptFile = null;
+    // No pen transaction on the snapshot to take a held stake back, so the item takes back its own (#1363 F2): its receipt, and the
+    // ledger as the item found it, whatever ended it before it was planned, a refusal or a THROW (the receipt, the verify).
+    const arrived = existsSync(ledgerOf(snapshot)) ? readFileSync(ledgerOf(snapshot), "utf8") : null;
+    const takeBack = () => {
+      if (receiptFile && existsSync(receiptFile)) rmSync(receiptFile);
+      receiptFile = null;
+      if (arrived != null && readFileSync(ledgerOf(snapshot), "utf8") !== arrived) writeFileSync(ledgerOf(snapshot), arrived);
+    };
     const prepare = async (res) => {
-      receiptFile = writeReceipt(snapshot, { voter, ballotId, date, lines: landedLines(fm, res) });
-      const v = await verify(snapshot);
-      // no pen transaction on the snapshot to take a held stake's receipt back, so the plan takes it back itself
-      if (!v.ok) {
-        if (receiptFile && existsSync(receiptFile)) rmSync(receiptFile);
-        receiptFile = null;
-        return { error: { code: 409, defect: "the town's verifier refused this ballot's line", hint: v.out, held: true } };
-      }
+      try {
+        receiptFile = writeReceipt(snapshot, { voter, ballotId, date, lines: landedLines(fm, res) });
+        const v = await verify(snapshot);
+        if (!v.ok) {
+          takeBack();
+          return { error: { code: 409, defect: "the town's verifier refused this ballot's line", hint: v.out, held: true } };
+        }
+      } catch (e) { takeBack(); throw e; }
       const made = receiptFile;
       return { paths: made ? [made] : [], undo: () => { if (made && existsSync(made)) rmSync(made); receiptFile = null; } };
     };
@@ -289,6 +322,7 @@ export async function planBallotPass(snapshot, keyPem, date, { env = process.env
         topics.add(fm.stake_topic);
       } else receiptOnly(zeroLines(res));
     } catch (e) {
+      takeBack();
       if (!e?.code) throw e;
       if (e.held || e.code >= 500) { out.held.push({ letter: ballotId, defect: e.defect, hint: e.hint }); continue; }
       receiptOnly(refusedLines(e));
@@ -297,9 +331,14 @@ export async function planBallotPass(snapshot, keyPem, date, { env = process.env
   return out;
 }
 
-/** Land `plan` in the shared clone `repo`, item by item, under the caller's lock. Answers `{ landed, receipts, overtaken, held }`. */
+/**
+ * Land `plan` in the shared clone `repo`, item by item, under the caller's lock. Answers `{ landed, receipts, overtaken, held,
+ * unrecorded }`. `unrecorded` (#1363 M1): a stake whose push landed and whose store transaction then failed. Its commit is KEPT
+ * (it is the town's ledger now, so it is not an error the pen's undo would take back), it is said as stakeInStore says it (do not
+ * stake it again; ballots-backfill --check names it), and the items after it land nothing this crossing and are read again.
+ */
 export async function landBallotPlan(repo, plan, planDir, { env = process.env } = {}) {
-  const out = { landed: 0, receipts: 0, overtaken: [], held: [] };
+  const out = { landed: 0, receipts: 0, overtaken: [], held: [], unrecorded: [] };
   for (let i = 0; i < plan.items.length; i++) {
     const item = plan.items[i];
     const r = await penTransaction(repo, async () => {
@@ -317,6 +356,7 @@ export async function landBallotPlan(repo, plan, planDir, { env = process.env } 
         writeFileSync(ledgerOf(repo), planned);
         const done = await landPlannedStake({ clone: repo, plan: { ...item.stake, paths: receipt ? [receipt] : [] }, message: item.message, env });
         if (done.moved) return { error: { overtaken: true, defect: "the ballot or the stamp chain moved since the plan (another writer landed first)" } };
+        if (done.error?.landed) return { unrecorded: done.error };
         return done.error ? { error: done.error } : { landed: true };
       }
       const commit = receipt ? await landStamped(repo, [receipt], item.message, { env }) : null;
@@ -326,6 +366,13 @@ export async function landBallotPlan(repo, plan, planDir, { env = process.env } 
       const rest = plan.items.slice(i).map((x) => x.letter);
       if (r.error.overtaken) out.overtaken.push(...rest.map((letter) => ({ letter, defect: r.error.defect })));
       else out.held.push(...rest.map((letter) => ({ letter, defect: r.error.defect, hint: r.error.hint })));
+      break;
+    }
+    if (r.unrecorded) {
+      const { defect, hint, commit } = r.unrecorded;
+      out.unrecorded.push({ letter: item.letter, commit, defect, hint });
+      if (item.receipt) out.receipts++;
+      out.held.push(...plan.items.slice(i + 1).map((x) => ({ letter: x.letter, defect: "not landed after a stake the office's record did not take", hint: "read again at the next crossing" })));
       break;
     }
     if (r.landed) out.landed++;
@@ -346,21 +393,26 @@ async function main() {
     try {
       const r = await landBallotPlan(repo, JSON.parse(readFileSync(landPlan, "utf8")), dirname(resolve(landPlan)));
       console.log(`ballot-pass: ${r.landed} planned stake(s) landed, ${r.receipts} receipt(s) written`);
+      // #1363 M1: landed in the town's ledger, not in the office's record: said by name, as the door's stake says it, never a trip
+      for (const u of r.unrecorded) console.error(`[ballot-pass] LANDED, NOT RECORDED ${u.letter} (commit ${u.commit ?? "?"}): ${u.defect} — ${u.hint}`);
       for (const h of r.overtaken) heldLine(h, "OVERTAKEN");
       for (const h of r.held) heldLine(h, "HELD");
     } catch (e) { console.error(`ballot-pass tripped: ${e.message}`); process.exit(1); }
     process.exit(0);
   }
   const keyPath = arg("--key");
-  if (!keyPath || !existsSync(keyPath)) { console.error("usage: ballot-pass-run.mjs --key FILE [--town PATH] [--date YYYY-MM-DD] [--plan FILE] | --land FILE [--town PATH]"); process.exit(1); }
+  if (!keyPath || !existsSync(keyPath)) { console.error("usage: ballot-pass-run.mjs --key FILE [--town PATH] [--date YYYY-MM-DD] [--plan FILE --snapshot TREE] | --land FILE [--town PATH]"); process.exit(1); }
   const date = arg("--date") ?? new Intl.DateTimeFormat("en-CA", { timeZone: process.env.TOWN_TZ ?? "America/New_York" }).format(new Date());
-  // --plan <file>: the snapshot, no lock. Writes the plan (and the ledger after each planned stake beside it), and <file>.more
-  // when a ballot was deferred to the next round. Exit 0 planned, 1 tripped.
+  // --plan <file> --snapshot <tree>: the working clone, no lock. Writes the plan (and the ledger after each planned stake beside
+  // it), and <file>.more when a ballot was deferred to the next round. Each stake's verify runs in the sandbox's snapshot profile
+  // over <tree> (the crossing's snapshot), so --snapshot is required: there is no direct verify here. Exit 0 planned, 1 tripped.
   const planFile = arg("--plan");
   if (planFile) {
+    const tree = arg("--snapshot");
+    if (!tree) { console.error("ballot-pass-run --plan needs --snapshot <the crossing's snapshot tree>: its verifies run in the sandbox, never here"); process.exit(1); }
     try {
       const planDir = dirname(resolve(planFile));
-      const r = await planBallotPass(repo, readFileSync(keyPath, "utf8"), date, { planDir });
+      const r = await planBallotPass(repo, readFileSync(keyPath, "utf8"), date, { planDir, verify: snapshotVerifies(resolve(tree)) });
       writeFileSync(planFile, `${JSON.stringify(r)}\n`);
       if (r.deferred.length) writeFileSync(`${planFile}.more`, `${r.deferred.join("\n")}\n`);
       console.log(`ballot-pass: ${r.items.length} ballot(s) planned, ${r.deferred.length} deferred to the next round`);

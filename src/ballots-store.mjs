@@ -64,6 +64,9 @@ const isRefusal = (e) => e && typeof e.code === "number" && typeof e.defect === 
 
 const UNREACHABLE = () => refuse(503, "the ballots live in the office's record, and the record cannot be reached",
   "nothing was written; ask again shortly");
+// A stake whose push landed and whose store transaction did not: one disposition for the door's stake and the crossing's planned one (#1363 M1).
+const LANDED_UNRECORDED = Object.freeze({ code: 503, defect: "the stake landed in the town's ledger, and the office's record did not take its vote",
+  hint: "do not stake it again: the ledger holds it, and node tools/ballots-backfill.mjs --check names it until the backfill records it" });
 
 // A read's failure as the read answers it: a refusal is itself, anything else the record's 503 with the cause beside it (never sent). One spelling for
 // the read and for the shaping a read now does after its lease (§ ballotsWithVotes, POS-1129).
@@ -404,9 +407,9 @@ const fingerprintOf = (post, votes) => JSON.stringify([post.state, post.last_act
  * receipt and the town's verify), and then stops, with no transaction opened
  * and nothing written to the store. It answers the result with `plan`: what
  * `landPlannedStake` needs to land it later under the town lock, against the
- * same post and votes or not at all. A refusal after the signing puts the
- * snapshot's export back and undoes `prepare`, so the next stake planned on it
- * signs onto the lines that did plan.
+ * same post and votes or not at all. A refusal OR A THROW after the signing
+ * puts the snapshot's export back and undoes `prepare`, so the next stake
+ * planned on it signs onto the lines that did plan (#1363 F2).
  *
  * Answers the town engine's clip result (requested, applied, clipped, the
  * headroom and balance before and after, vote_minted), plus `act_id` and
@@ -485,20 +488,27 @@ export async function stakeInStore({ clone, keyPem, payload, prepare = null, com
         result.vote_minted = true;
       }
       const lines = mint.appendSigned(clone, canonicals, keyPem);
-      result.household_headroom_after = room - applied;
-      result.balance_after = balance - applied + (result.vote_minted ? 1 : 0);
-      // the choice's standing WITH this stake, judged here, before `prepare` writes the mail receipt from it:
-      // the landing below refuses and judges again if the ballot moved, so what lands is what this says
-      result.choice = choiceStanding(post, [...votes, { handle, fields: { stakes: [{ act: Number.MAX_SAFE_INTEGER, candidate, n: applied, mint_key: mintKey }] } }], candidate);
-      const prepared = prepare ? await prepare(result) : null;
-      if (prepared?.error) {
-        if (planOnly) { putBack(); prepared.undo?.(); }
-        throw refuse(prepared.error.code ?? 503, prepared.error.defect, prepared.error.hint, prepared.error.held ? { held: true } : {});
-      }
-      // POS-1320: the plan stops here, before any transaction: the vote it would cast and the post and votes it judged against
-      if (planOnly) {
-        return { ...result, plan: { id, topic, fingerprint: fingerprintOf(post, votes), paths: prepared?.paths ?? [],
-          vote: { handle, candidate, n: applied, requested: n, mint_key: mintKey, date, via, sig: sigOf(lines[0]), vote_minted: result.vote_minted } } };
+      let prepared = null;
+      // POS-1320 (#1363 F2): a plan owns what it signed onto the snapshot until it answers a plan. Whatever ends it before then, a
+      // refusal `prepare` answers or a THROW (the receipt, the verify), puts the ledger back and undoes `prepare`, or the next stake
+      // planned on the snapshot would carry these lines into the town's ledger without their vote.
+      try {
+        result.household_headroom_after = room - applied;
+        result.balance_after = balance - applied + (result.vote_minted ? 1 : 0);
+        // the choice's standing WITH this stake, judged here, before `prepare` writes the mail receipt from it:
+        // the landing below refuses and judges again if the ballot moved, so what lands is what this says
+        result.choice = choiceStanding(post, [...votes, { handle, fields: { stakes: [{ act: Number.MAX_SAFE_INTEGER, candidate, n: applied, mint_key: mintKey }] } }], candidate);
+        prepared = prepare ? await prepare(result) : null;
+        if (prepared?.error)
+          throw refuse(prepared.error.code ?? 503, prepared.error.defect, prepared.error.hint, prepared.error.held ? { held: true } : {});
+        // POS-1320: the plan stops here, before any transaction: the vote it would cast and the post and votes it judged against
+        if (planOnly) {
+          return { ...result, plan: { id, topic, fingerprint: fingerprintOf(post, votes), paths: prepared?.paths ?? [],
+            vote: { handle, candidate, n: applied, requested: n, mint_key: mintKey, date, via, sig: sigOf(lines[0]), vote_minted: result.vote_minted } } };
+        }
+      } catch (e) {
+        if (planOnly) { putBack(); prepared?.undo?.(); }
+        throw e;
       }
       const plan = commit ? await planStampedCommit(clone, { env, engine: mint }) : null;
 
@@ -532,9 +542,7 @@ export async function stakeInStore({ clone, keyPem, payload, prepare = null, com
       "another stake or a change to the ballot kept landing first; nothing was written — stake again", { held: true });
   } catch (e) {
     if (landed)
-      throw refuse(503, "the stake landed in the town's ledger, and the office's record did not take its vote",
-        "do not stake it again: the ledger holds it, and node tools/ballots-backfill.mjs --check names it until the backfill records it",
-        { landed: true, held: true, commit: landed.commit ?? null });
+      throw refuse(LANDED_UNRECORDED.code, LANDED_UNRECORDED.defect, LANDED_UNRECORDED.hint, { landed: true, held: true, commit: landed.commit ?? null });
     if (isRefusal(e) || e?.fromLand) throw e;
     if (e?.name === "LateCrossingError") throw refuse(409, e.message, "the act was stamped for a candle the record will not take; nothing was written");
     throw Object.assign(UNREACHABLE(), { cause: String(e?.message ?? e).slice(0, 160) });
@@ -549,11 +557,16 @@ export async function stakeInStore({ clone, keyPem, payload, prepare = null, com
  * what the plan judged (else nothing is written: `{ moved: true }`); the vote act and the response; the stamp rows behind the
  * store's own head fence; the push, the store committing last. Answers `{ act_id, commit }`, `{ moved: true }` when another writer
  * overtook the plan, or `{ error }` when the push could not land; on either of the last two nothing of the stake was written.
+ *
+ * A failure AFTER the push landed (the store's COMMIT, #1363 M1) is stakeInStore's landed refusal, answered as `{ error }` with
+ * `landed: true` and the commit: the stake is in the town's ledger and the office's record did not take its vote, so it is not
+ * staked again, and ballots-backfill --check names it until the backfill records it. Anything else is thrown as itself.
  */
 export async function landPlannedStake({ clone, plan, message, env = process.env, now = Date.now() }) {
   const { mint } = await townEngine(clone);
   const ledgerPath = join(clone, "WHITE_PAGES", "stamp-ledger.md");
   const stamped = await planStampedCommit(clone, { env, engine: mint });
+  let landed = null;
   try {
     // officeWrite itself, as stakeInStore's step 3: `write` would turn the two sentinels below into an unreachable record
     return await officeWrite(async (client) => {
@@ -564,11 +577,14 @@ export async function landPlannedStake({ clone, plan, message, env = process.env
       const out = await landPlannedVia(client, clone, stamped, [ledgerPath, ...(plan.paths ?? [])], message, { env });
       if (out?.moved) throw new Moved();
       if (out?.error) throw Object.assign(new Error(out.error.defect ?? "the push did not land"), { notLanded: out.error });
+      // kept OUTSIDE the transaction, as stakeInStore's `landed`: from here the town's ledger holds the stake, whatever the store does
+      landed = out;
       return { act_id: actId, commit: out.commit };
     }, { env });
   } catch (e) {
     if (e instanceof Moved) return { moved: true };
     if (e?.notLanded) return { error: e.notLanded };
+    if (landed) return { error: { ...LANDED_UNRECORDED, landed: true, held: true, commit: landed.commit ?? null, cause: String(e?.message ?? e).slice(0, 160) } };
     throw e;
   }
 }

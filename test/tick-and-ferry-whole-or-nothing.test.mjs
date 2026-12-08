@@ -42,7 +42,7 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import { fileURLToPath } from "node:url";
 import { sealSkip, startSealSocket, stopSealSockets } from "./helpers/seal-socket.mjs";
 import { MODULES, collect, manifest } from "../tools/town-pins.mjs";
-import { startToolSocket, stopToolSockets } from "./helpers/town-tool-socket.mjs";
+import { startSnapshotSocket, startToolSocket, stopToolSockets } from "./helpers/town-tool-socket.mjs";
 
 const OFFICE = join(dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = tempDir("postmark-whole-");
@@ -426,6 +426,7 @@ function envFor(fx, extra) {
     STUB_HANG_MARK: join(fx.root, "hanging"),
     TOWN_SEAL_SOCKET: fx.sealSocket,
     TOWN_TOOL_SOCKET: fx.toolSocket,
+    TOWN_VERIFY_SNAPSHOT_SOCKET: fx.snapshotSocket,
     ...extra,
   };
 }
@@ -459,6 +460,9 @@ function ferryScript(fx) {
   fx.sealSocket ??= startSealSocket(join(fx.root, "seal.sock"));
   // the sandbox checks the clone against THIS fixture's pins, as the box's checks prod's (POS-994)
   fx.toolSocket ??= startToolSocket(join(fx.root, "tool.sock"), fx.town, { pinsDir: join(fx.office, "src", "town-pins") });
+  // POS-1320 (#1363 F1): the verifies' own profile, serving the crossing's snapshot (deploy/ferry-crossing.sh § VTREE) and no clone
+  fx.snapshotSocket ??= startSnapshotSocket(join(fx.root, "verify-snapshot.sock"), join(dirname(fx.town), "crossing-snapshot", "tree"),
+    { pinsDir: join(fx.office, "src", "town-pins") });
   const out = join(fx.root, "ferry-crossing.sh");
   writeFileSync(out, text.replaceAll("/usr/bin/node", "node").replaceAll("/srv/postmark-office", fwd(fx.office)));
   return out;

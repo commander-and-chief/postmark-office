@@ -13,23 +13,26 @@
 #     pushing as before. Then, still holding it, THE SNAPSHOT (below) is cut from the commit that stands, and named.
 #   · OFF THE LOCK (the plan): a working clone of exactly that commit, in SNAP, never the shared clone. The ingest (store mode,
 #     its own lock and clone), the mint (the store's --prepare, or the town's --append), the ballot plan (each stake judged,
-#     signed, receipted and verified there; tools/ballot-pass-run.mjs --plan) run THERE, and BOTH VERIFIES run in the keyless
-#     sandbox on the snapshot with the plan's ledger laid over it. Nothing in progress is ever in the shared clone, and another
-#     writer takes the lock meanwhile.
+#     signed and receipted there; tools/ballot-pass-run.mjs --plan) run THERE, and EVERY WHOLE-LEDGER VERIFY OF THE PLAN (the
+#     two after the mint and the ballots, and each planned stake's own) runs in the keyless sandbox on the snapshot with the
+#     plan's ledger laid over it. Nothing in progress is ever in the shared clone, and another writer takes the lock meanwhile.
 #   · UNDER THE LOCK, SHORT (the landing): only onto the commit the snapshot names (the same clean HEAD), the plan's exact
 #     verified bytes land: the mint (the store's --land behind its chain-head fence, or the commit and push), then each planned
 #     ballot behind its own fences (--land). A moved record lands nothing and is VERIFIED AGAIN: still holding the lock, the
 #     crossing cuts a new snapshot from the commit that now stands and plans again from it (at most three times; then the mint is
-#     the keep tick's to pay within a quarter hour, and the ballots are read again at the next crossing). A signed line is never
+#     the keep tick's to pay within a quarter hour, the ballots are read again at the next crossing, and the crossing's witness
+#     stage is `overtaken`, not `done`). A signed line is never
 #     moved onto another tail. Then, each under its own short hold, a deferred ballot round (a second ballot on a topic, planned
 #     after the first landed, from a snapshot cut at that landing), the quests and the seal, as before.
 #
 # THE SNAPSHOT AND THE SANDBOX (Wright's settlement on POS-1320, 2026-12-08 03:25Z, on POS-994's sandbox: "may the keyless crossing
 # sandbox take a bounded, read-only snapshot as its input, so the ferry's verifies run with the town's lock released? Yes … A
 # direct runner outside the sandbox is not approved."). tools/ferry-snapshot.mjs cuts it, under the lock, from the committed record
-# only (`git archive <commit>`): the pinned verifier's measured inputs and its pinned closure, nothing else from the clone, at
-# SNAPROOT/tree, and names the commit in SNAPROOT/commit. The sandbox binds it read-only (deploy/postmark-town-tool@.service) and
-# runs its pinned verifier there (tools/town-tool-sandbox.mjs verify-snapshot), with everything else about the sandbox as installed.
+# only (`git archive <commit>`): the pinned verifier's measured inputs and its pinned closure, nothing else from the clone, and no
+# committed symlink, at SNAPROOT/tree, and names the commit in SNAPROOT/commit. The sandbox's SNAPSHOT PROFILE
+# (deploy/postmark-town-verify-snapshot@.service, its own socket) binds it read-only IN PLACE OF the clone, which that profile does
+# not see at all (#1363 F1), and runs its pinned verifier there (tools/town-tool-sandbox.mjs verify-snapshot), with everything else
+# about the sandbox as installed. The clone profile (postmark-town-tool@.service) keeps the ferry and the quests, unchanged.
 # Before each verify the crossing lays the plan's ledger over the snapshot: the one verify input a mint or a ballot changes. After a
 # skipped store mint (POS-341) the owed tolerance reads the sandbox's answer with the office's pure classifier (--owed): the
 # verifier still runs in the sandbox, and a pin stop is never an owed pass.
@@ -161,6 +164,8 @@ work_at() {
 # The whole-ledger check, IN THE KEYLESS SANDBOX, on the snapshot with the plan's ledger laid over it; owed-tolerant after a
 # skipped store mint (POS-341), the plain one otherwise.
 verify_snapshot() {
+  # never through a link: the snapshot refuses a committed one at its cut (tools/ferry-snapshot.mjs), and this belt holds the overlay
+  if [ -L "$WORK/$LEDGER" ] || [ -L "$VTREE/$LEDGER" ]; then echo "[ferry] the ledger to verify is a symlink: nothing is laid over the snapshot" >&2; return 1; fi
   cp "$WORK/$LEDGER" "$VTREE/$LEDGER" || return 1
   if [ -e "$SNAP/owed" ]; then /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs verify-snapshot --snapshot "$VTREE" --owed
   else /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs verify-snapshot --snapshot "$VTREE"; fi
@@ -198,7 +203,8 @@ fi
 plan_ballots() {
   pb_plan="$SNAP/ballot-$1.json"
   rm -f -- "$pb_plan" "$pb_plan.more"
-  (cd "$WORK" && /usr/bin/node /srv/postmark-office/tools/ballot-pass-run.mjs --plan "$pb_plan" --key /srv/postmark-office/stamp-key.pem --town "$WORK") || return $?
+  # each stake's own verify runs in the snapshot profile too (--snapshot: the plan's ledger laid over $VTREE, #1363), never directly
+  (cd "$WORK" && /usr/bin/node /srv/postmark-office/tools/ballot-pass-run.mjs --plan "$pb_plan" --key /srv/postmark-office/stamp-key.pem --town "$WORK" --snapshot "$VTREE") || return $?
   # THE STRICT VERIFY OVER WHAT THE PLAN WROTE, in the sandbox: the ledger is the one verify input a ballot changes
   cmp -s "$WORK/$LEDGER" "$2" || verify_snapshot
 }
@@ -302,6 +308,8 @@ case "$WORK" in "$SNAP"/?*) rm -rf -- "$WORK" ;; esac
   { git diff --quiet -- PROJECTS/the-town-seal || {
       git add PROJECTS/the-town-seal/seal.json PROJECTS/the-town-seal/the-town-seal.html &&
       git commit -qm "seal: re-seal at the crossing" && git push -q; }; } &&
-  stage done
+  # AN OVERTAKEN CROSSING IS NOT A LANDED ONE (#1363 L1): its delivery, quests and seal stand, but its mint and ballots did not land
+  # (the keep tick pays the mints, the next crossing reads the ballots), so its witness stage says so, not `done`. Exit 0 as before.
+  if [ -e "$SNAP/overtaken" ]; then stage overtaken; else stage done; fi
 ) 9>"$LOCK" || exit $?
 exit 0
