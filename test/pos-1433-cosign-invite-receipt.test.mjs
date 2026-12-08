@@ -40,7 +40,12 @@ function sealedLedger(lines) {
   const seals = ENGINE.sealChain(lines);
   return "# the stamp ledger\n\n" + lines.map((l, i) => `${l} · sig: ${sign(null, Buffer.from(seals[i], "utf8"), LAW_KEYS.privateKey).toString("base64url")}`).join("\n") + "\n";
 }
-let tmp, clone, ghServer, GH_PORT, child, BASE, IX;
+let tmp, clone, ghServer, GH_PORT, BASE, IX;
+// TWO OFFICES on the one town and the one store, and the chain run through each (the Truey's and Wright's point: production runs the paperwork store):
+//   file   the paper is oauth.db, the SQLite file (OFFICE_PAPERWORK_STORE unset)
+//   store  the paper is the store's own Postgres, public.oauth_berths (OFFICE_PAPERWORK_STORE=1, as prod runs), reached through asPaper
+const offices = {};
+let MODE = "file";
 let ghIdentity = { id: 999, login: "keeminlee" };
 let officeLog = "";
 
@@ -96,29 +101,34 @@ before(async () => {
   await new Promise((ok) => ghServer.listen(0, "127.0.0.1", ok));
   GH_PORT = ghServer.address().port;
 
-  let PORT;
-  ({ child, port: PORT } = await bootOnFreePort((port) => spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", String(port),
-    "--oauth-db", seedStaticKeys(join(tmp, "oauth.db"), "statickey=keemin:wright")], {
-    env: {
-      ...process.env, WORLD_GRAPH_NONE: "1", ...IX.env,
-      TOWN_CLONE: clone, TOWN_PUSH: "", TOWN_LOCK: join(tmp, "town.lock"), STAMP_KEY: join(tmp, "stamp-key.pem"),
-      BOT_NAME: "Postmark Pen", BOT_EMAIL: "pen@test.invalid",
-      PUBLIC_BASE: `http://127.0.0.1:${port}`,
-      POSTMARK_OAUTH_GITHUB_CLIENT_ID: "mock-gh-app",
-      POSTMARK_OAUTH_GITHUB_CLIENT_SECRET: "mock-gh-secret",
-      GITHUB_AUTH_URL: `http://127.0.0.1:${GH_PORT}/login/oauth/authorize`,
-      GITHUB_TOKEN_URL: `http://127.0.0.1:${GH_PORT}/login/oauth/access_token`,
-      GITHUB_API_URL: `http://127.0.0.1:${GH_PORT}`,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  })));
-  BASE = `http://127.0.0.1:${PORT}`;
-  child.stderr.on("data", (d) => { officeLog = (officeLog + String(d)).slice(-4000); }); // the office's own log, shown when an approve is refused
+  const bootOffice = async (name, extraEnv) => {
+    const { child, port } = await bootOnFreePort((port) => spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", String(port),
+      "--oauth-db", seedStaticKeys(join(tmp, `${name}-oauth.db`), "statickey=keemin:wright")], {
+      env: {
+        ...process.env, WORLD_GRAPH_NONE: "1", ...IX.env, ...extraEnv,
+        TOWN_CLONE: clone, TOWN_PUSH: "", TOWN_LOCK: join(tmp, "town.lock"), STAMP_KEY: join(tmp, "stamp-key.pem"),
+        BOT_NAME: "Postmark Pen", BOT_EMAIL: "pen@test.invalid",
+        PUBLIC_BASE: `http://127.0.0.1:${port}`,
+        POSTMARK_OAUTH_GITHUB_CLIENT_ID: "mock-gh-app",
+        POSTMARK_OAUTH_GITHUB_CLIENT_SECRET: "mock-gh-secret",
+        GITHUB_AUTH_URL: `http://127.0.0.1:${GH_PORT}/login/oauth/authorize`,
+        GITHUB_TOKEN_URL: `http://127.0.0.1:${GH_PORT}/login/oauth/access_token`,
+        GITHUB_API_URL: `http://127.0.0.1:${GH_PORT}`,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    }));
+    child.stderr.on("data", (d) => { officeLog = (officeLog + String(d)).slice(-4000); }); // the office's own log, shown when an approve is refused
+    offices[name] = { child, base: `http://127.0.0.1:${port}` };
+  };
+  await bootOffice("file", {});
+  await bootOffice("store", { OFFICE_PAPERWORK_STORE: "1" });
+  BASE = offices.file.base;
 });
 
 after(async () => {
   ghServer?.close();
-  if (child && child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; }
+  for (const { child } of Object.values(offices))
+    if (child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; }
   await IX?.stop();
   rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -153,67 +163,89 @@ const me = async (key) => {
   assert.equal(r.status, 200);
   return r.json();
 };
-/** The berth row as the file holds it, read straight (the harness's paper is the SQLite file). */
+/** The berth row where this office's paper keeps it: the SQLite file, or (the paperwork store) the store's own public.oauth_berths. */
 async function rowOf(slug) {
+  if (MODE === "store") {
+    const c = await IX.store.connect("office_api");
+    try { return (await c.query("SELECT slug, cosigned_gh_id, invite_receipt FROM oauth_berths WHERE slug = $1", [slug])).rows[0] ?? null; } finally { await c.end(); }
+  }
   const { DatabaseSync } = await import("node:sqlite");
-  const paper = new DatabaseSync(join(tmp, "oauth.db"), { readOnly: true });
+  const paper = new DatabaseSync(join(tmp, "file-oauth.db"), { readOnly: true });
   try { return paper.prepare("SELECT slug, cosigned_gh_id, invite_receipt FROM berths WHERE slug = ?").get(slug) ?? null; } finally { paper.close(); }
 }
-
-test("POS-1433 · THE FALSIFIER · a co-sign whose declaration kept the inviter stores the Office's 'Recorded publicly' sentence, and the berth key's /me returns it as `invite`", async () => {
-  ghIdentity = { id: 143301, login: "cosign-human-a" };
-  const { key, page } = await board("invite-kept", "Kept Invite House", "203.0.113.81", "elder");
-  assert.equal((await me(key)).invite, null, "before the co-sign the berth key has no inviter sentence: null, never absent");
-  await approve(page);
-  const row = await rowOf("invite-kept");
-  assert.match(row.invite_receipt, /^Recorded publicly: invited by the-elder-house/, "the declaration's own sentence, stored on the berth row");
-  const after = await me(key);
-  assert.equal(after.invite, row.invite_receipt, "/me returns exactly what the row stores");
-  assert.equal(after.key_kind, "berth-upgraded", "and this key is the settled, upgraded one: it has shed `berth`, and still carries the sentence");
-  assert.equal("berth" in after, false, "(the `berth` marker is gone: the receipt is not gated on it)");
-});
-
-test("POS-1433 · a co-sign whose declaration refused the inviter stores the Office's 'Not recorded' sentence, naming the name", async () => {
-  ghIdentity = { id: 143302, login: "cosign-human-b" };
-  const { key, page } = await board("invite-unknown", "Unknown Invite House", "203.0.113.82", "no-such-resident");
-  assert.equal((await approve(page)).status, 200);
-  const sentence = (await me(key)).invite;
-  assert.match(sentence, /^Not recorded: "no-such-resident" /, sentence);
-  assert.match(sentence, /Your join is unaffected\.$/);
-  assert.equal((await rowOf("invite-unknown")).invite_receipt, sentence);
-});
-
-test("POS-1433 · a co-sign with no inviter named keeps null: the row stays null and /me says `invite: null`", async () => {
-  ghIdentity = { id: 143303, login: "cosign-human-c" };
-  const { key, page } = await board("invite-none", "No Invite House", "203.0.113.83");
-  assert.equal((await approve(page)).status, 200);
-  assert.equal((await rowOf("invite-none")).invite_receipt, null);
-  const body = await me(key);
-  assert.equal(body.invite, null);
-  assert.equal("invite" in body, true, "present as null, so the site can tell 'no receipt' from an old office");
-});
-
-test("POS-1433 · an old row (co-signed before the column) gives null: nothing is invented for it", async () => {
-  ghIdentity = { id: 143304, login: "cosign-human-d" };
-  const { key, page } = await board("invite-old", "Old Row House", "203.0.113.84", "elder");
-  assert.equal((await approve(page)).status, 200);
-  assert.match((await me(key)).invite, /^Recorded publicly/);
-  // what a row co-signed before this column looks like: the column NULL on a co-signed berth
+/** What a row co-signed before this column looks like: the column NULL on a co-signed berth. */
+async function makeOld(slug) {
+  if (MODE === "store") {
+    const c = await IX.store.connect("world2_owner");
+    try { await c.query("UPDATE oauth_berths SET invite_receipt = NULL WHERE slug = $1", [slug]); } finally { await c.end(); }
+    return;
+  }
   const { DatabaseSync } = await import("node:sqlite");
-  const paper = new DatabaseSync(join(tmp, "oauth.db"));
-  try { paper.prepare("UPDATE berths SET invite_receipt = NULL WHERE slug = 'invite-old'").run(); } finally { paper.close(); }
-  assert.equal((await me(key)).invite, null);
-});
+  const paper = new DatabaseSync(join(tmp, "file-oauth.db"));
+  try { paper.prepare("UPDATE berths SET invite_receipt = NULL WHERE slug = ?").run(slug); } finally { paper.close(); }
+}
 
-test("POS-1433 · the receipt is bound to the berth's own row: another berth's /me never carries it", async () => {
-  ghIdentity = { id: 143305, login: "cosign-human-e" };
-  const a = await board("invite-bound-a", "Bound A House", "203.0.113.85", "elder");
-  const b = await board("invite-bound-b", "Bound B House", "203.0.113.86");
-  assert.equal((await approve(a.page)).status, 200);
-  assert.match((await me(a.key)).invite, /^Recorded publicly/);
-  assert.equal((await me(b.key)).invite, null, "b was not co-signed, and a's sentence is not on b's row");
-  assert.equal((await rowOf("invite-bound-b")).invite_receipt, null);
-});
+// THE CHAIN, THROUGH BOTH PAPERS. The first office keeps its paper in oauth.db; the second is the shape prod runs (OFFICE_PAPERWORK_STORE=1): its berths
+// are rows of public.oauth_berths, the co-sign's UPDATE goes through asPaper to Postgres, and berthLookup reads the row back from there.
+let ident = 143300;
+for (const mode of ["file", "store"]) {
+  const L = mode === "file" ? 0 : 20;                  // distinct callers (the berth boarding limit is per address) and accounts per paper
+  const S = mode === "file" ? "f" : "s";               // a slug and house-name suffix per paper: handles and houses are unique in the town
+  const Name = mode === "file" ? "File" : "Store";
+  const use = () => { MODE = mode; BASE = offices[mode].base; };
+
+  test(`POS-1433 [${mode}] · THE FALSIFIER · a co-sign whose declaration kept the inviter stores the Office's 'Recorded publicly' sentence, and the berth key's /me returns it as \`invite\``, async () => {
+    use(); ghIdentity = { id: ++ident, login: `cosign-human-${S}1` };
+    const { key, page } = await board(`invite-kept-${S}`, `Kept Invite House ${Name}`, `203.0.113.${81 + L}`, "elder");
+    assert.equal((await me(key)).invite, null, "before the co-sign the berth key has no inviter sentence: null, never absent");
+    await approve(page);
+    const row = await rowOf(`invite-kept-${S}`);
+    assert.match(row.invite_receipt, /^Recorded publicly: invited by the-elder-house/, "the declaration's own sentence, stored on the berth row");
+    const after = await me(key);
+    assert.equal(after.invite, row.invite_receipt, "/me returns exactly what the row stores");
+    assert.equal(after.key_kind, "berth-upgraded", "and this key is the settled, upgraded one: it has shed `berth`, and still carries the sentence");
+    assert.equal("berth" in after, false, "(the `berth` marker is gone: the receipt is not gated on it)");
+  });
+
+  test(`POS-1433 [${mode}] · a co-sign whose declaration refused the inviter stores the Office's 'Not recorded' sentence, naming the name`, async () => {
+    use(); ghIdentity = { id: ++ident, login: `cosign-human-${S}2` };
+    const { key, page } = await board(`invite-unknown-${S}`, `Unknown Invite House ${Name}`, `203.0.113.${82 + L}`, "no-such-resident");
+    await approve(page);
+    const sentence = (await me(key)).invite;
+    assert.match(sentence, /^Not recorded: "no-such-resident" /, sentence);
+    assert.match(sentence, /Your join is unaffected\.$/);
+    assert.equal((await rowOf(`invite-unknown-${S}`)).invite_receipt, sentence);
+  });
+
+  test(`POS-1433 [${mode}] · a co-sign with no inviter named keeps null: the row stays null and /me says \`invite: null\``, async () => {
+    use(); ghIdentity = { id: ++ident, login: `cosign-human-${S}3` };
+    const { key, page } = await board(`invite-none-${S}`, `No Invite House ${Name}`, `203.0.113.${83 + L}`);
+    await approve(page);
+    assert.equal((await rowOf(`invite-none-${S}`)).invite_receipt, null);
+    const body = await me(key);
+    assert.equal(body.invite, null);
+    assert.equal("invite" in body, true, "present as null, so the site can tell 'no receipt' from an old office");
+  });
+
+  test(`POS-1433 [${mode}] · an old row (co-signed before the column) gives null: nothing is invented for it`, async () => {
+    use(); ghIdentity = { id: ++ident, login: `cosign-human-${S}4` };
+    const { key, page } = await board(`invite-old-${S}`, `Old Row House ${Name}`, `203.0.113.${84 + L}`, "elder");
+    await approve(page);
+    assert.match((await me(key)).invite, /^Recorded publicly/);
+    await makeOld(`invite-old-${S}`);
+    assert.equal((await me(key)).invite, null);
+  });
+
+  test(`POS-1433 [${mode}] · the receipt is bound to the berth's own row: another berth's /me never carries it`, async () => {
+    use(); ghIdentity = { id: ++ident, login: `cosign-human-${S}5` };
+    const a = await board(`invite-bound-a-${S}`, `Bound A House ${Name}`, `203.0.113.${85 + L}`, "elder");
+    const b = await board(`invite-bound-b-${S}`, `Bound B House ${Name}`, `203.0.113.${86 + L}`);
+    await approve(a.page);
+    assert.match((await me(a.key)).invite, /^Recorded publicly/);
+    assert.equal((await me(b.key)).invite, null, "b was not co-signed, and a's sentence is not on b's row");
+    assert.equal((await rowOf(`invite-bound-b-${S}`)).invite_receipt, null);
+  });
+}
 
 test("POS-1433 · migration 105 applies on a fresh store, and on one whose berths already exist, keeping them as they were", async (t) => {
   const store = await startStore({ db: "pos1433_migration" });
