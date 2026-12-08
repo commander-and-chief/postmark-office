@@ -10,7 +10,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { carryAmendment, clearNames, earlierVersion, keptAnswer, classOfRecord, UNCLEARABLE } from "../src/amend-carry.mjs";
+import { carryAmendment, clearNames, earlierVersion, keptAnswer, classOfRecord, UNCLEARABLE, versionOf, versionWords, bountyRefusal } from "../src/amend-carry.mjs";
 import { lossOf } from "../src/amendment-loss.mjs";
 
 // The quern stone, as a thing whose maker said it is fixed where it stands.
@@ -150,12 +150,28 @@ test("place, shape, identity, the writer's stamps and transport keys are never c
   assert.deepEqual(r.kept, ["portable"]);
 });
 
-test("a change of class carries nothing class-specific, only a door's entry", () => {
-  const earlier = { ...QUERN, entry: "umber/the-mill" };
-  const r = carryAmendment({ sent: { kind: "candy", by: "umber", body: "x", at: QUERN.at, amend: true }, earlier });
-  assert.equal(r.declaration.portable, undefined);
+test("a change of class drops only the OLD class's own properties: a shared field like image is kept (#1354)", () => {
+  const earlier = { ...QUERN, entry: "umber/the-mill", image: "https://media.postmark.town/media/umber/quern.png", note: "an extra" };
+  // the law: thing declares portable; candy declares label; both are marks, so neither declares image
+  const law = { thing: ["portable", "holder", "capacity", "open"], candy: ["label"] };
+  const declaredBy = (c, k) => (law[c] ?? []).includes(k);
+  const r = carryAmendment({ sent: { kind: "candy", by: "umber", body: "x", at: QUERN.at, amend: true }, earlier, declaredBy });
+  assert.equal(r.declaration.portable, undefined, "the old class's own property does not ride into a class that has none");
+  assert.equal(r.declaration.image, earlier.image, "a picture is not class-specific: changing class without clearing it keeps it");
   assert.equal(r.declaration.entry, "umber/the-mill");
-  assert.deepEqual(r.kept, ["entry"]);
+  assert.equal(r.declaration.note, "an extra");
+  assert.deepEqual(r.kept, ["entry", "image", "note"]);
+  // a property BOTH classes declare is shared, so it is kept
+  const shared = carryAmendment({ sent: { kind: "candy", by: "umber", body: "x", at: QUERN.at, amend: true }, earlier,
+    declaredBy: (c, k) => k === "portable" || declaredBy(c, k) });
+  assert.equal(shared.declaration.portable, QUERN.portable);
+  // with no law to read, nothing counts as class-specific and everything is kept (Carry's safe side)
+  const noLaw = carryAmendment({ sent: { kind: "candy", by: "umber", body: "x", at: QUERN.at, amend: true }, earlier });
+  assert.equal(noLaw.declaration.portable, QUERN.portable);
+  // clear still removes on purpose across a class change
+  const cleared = carryAmendment({ sent: { kind: "candy", by: "umber", body: "x", at: QUERN.at, amend: true }, earlier, clear: ["image"], declaredBy });
+  assert.equal(cleared.declaration.image, undefined);
+  assert.deepEqual(cleared.cleared, ["image"]);
 });
 
 test("the old and new written forms are the same class", () => {
@@ -193,4 +209,57 @@ test("a lock's accepts list (POS-1422) is kept like any authored field, and a se
   const refused = holderRecordRefusal({ record: { kind: "thing", body: "x", accepts: ["a/b"] }, klass: "thing", classProperty: sovereign });
   assert.equal(refused?.defect, "accepts belongs to a holder");
   assert.equal(holderRecordRefusal({ record: { kind: "thing", body: "x", holder: "true", accepts: ["a/b"] }, klass: "thing", classProperty: sovereign }), null);
+});
+
+test("if_version (#1354): omitted applies to what is current; matching applies; stale refuses and composes nothing", () => {
+  const now = versionOf(QUERN);
+  assert.match(now, /^v1-[0-9a-f]{16}$/);
+  const omitted = carryAmendment({ sent: amend({ body: "worn smooth" }), earlier: QUERN });
+  assert.equal(omitted.refusal, undefined);
+  const matching = carryAmendment({ sent: amend({ body: "worn smooth", if_version: now }), earlier: QUERN });
+  assert.equal(matching.refusal, undefined);
+  assert.equal("if_version" in matching.declaration, false, "request metadata, never authored");
+  assert.equal(matching.declaration.portable, QUERN.portable);
+  const moved = { ...QUERN, holder: "true" };
+  const stale = carryAmendment({ sent: amend({ body: "worn smooth", if_version: now }), earlier: moved });
+  assert.equal(stale.refusal.code, 409);
+  assert.equal(stale.declaration, undefined, "a stale change composes nothing to write");
+  assert.equal(stale.refusal.current_version, versionOf(moved));
+  assert.match(stale.refusal.hint, /nothing was written/);
+  const bad = carryAmendment({ sent: amend({ body: "x", if_version: 7 }), earlier: QUERN });
+  assert.equal(bad.refusal.code, 422);
+  // checked before the unread refusal never: an unread earlier version still refuses as unread
+  assert.equal(carryAmendment({ sent: amend({ body: "x", if_version: now }), earlier: null }).refusal.code, 503);
+});
+
+test("versionOf reads both lanes alike: typed JSON and a mark.md's text give one version; body and kept fields move it, stamps do not", () => {
+  const typed = { kind: "thing", by: "umber", body: "A quern stone.", portable: false, capacity: 12, date: "2026-11-30" };
+  const text = { kind: "sited", class: "thing", by: "umber", body: "A quern stone.", portable: "false", capacity: "12", date: "2026-12-07" };
+  assert.equal(versionOf(typed), versionOf(text));
+  assert.notEqual(versionOf({ ...typed, body: "A quern stone, worn." }), versionOf(typed));
+  assert.notEqual(versionOf({ ...typed, portable: true }), versionOf(typed));
+  assert.equal(versionOf({ ...typed, at: { x: 1, y: 2 }, tier: "market", stamps: 3 }), versionOf(typed));
+  assert.deepEqual(versionWords(typed), { declaration_version: versionOf(typed) });
+  assert.deepEqual(versionWords(null), {});
+});
+
+test("a bounty notice is judged on the composed record (#1354): kept ask and reward satisfy it; a kept done stays done", () => {
+  const notice = { kind: "sited", class: "bounty", by: "umber", body: "Wanted", at: QUERN.at, ask: "Mend the mill wheel", reward: 5, status: "done" };
+  const r = carryAmendment({ sent: { kind: "sited", class: "bounty", by: "umber", body: "Wanted, still", at: QUERN.at, amend: true }, earlier: notice });
+  assert.equal(bountyRefusal(r.declaration), null, "a body-only amend of a notice keeps its ask and reward");
+  assert.equal(r.declaration.status, "done", "an unsent status is kept, never defaulted back to open");
+  assert.equal(bountyRefusal({ ...notice, ask: undefined }).defect, "a bounty needs an ask");
+  assert.match(bountyRefusal({ ...notice, reward: 0 }).defect, /reward must be/);
+  assert.match(bountyRefusal({ ...notice, status: "maybe" }).defect, /status is open or done/);
+  assert.equal(bountyRefusal({ kind: "thing", body: "x" }), null, "not a notice, not judged here");
+});
+
+test("the git writer's holder word (#1354): judged on the kept record from the class's handed-over holder word", async () => {
+  const { holderRecordRefusal } = await import("../src/kind-holding.mjs");
+  const notHolder = { value: false, tier: "sovereign" };
+  const stub = (h) => (_c, prop) => (prop === "holder" ? h : null);
+  const kept = carryAmendment({ sent: amend({ body: "x", capacity: 20 }), earlier: { ...QUERN } }).declaration;
+  assert.equal(holderRecordRefusal({ record: kept, klass: "thing", classProperty: stub(notHolder) }).defect, "capacity and open belong to a holder");
+  const keptHolder = carryAmendment({ sent: amend({ body: "x", capacity: 20 }), earlier: { ...QUERN, holder: "true" } }).declaration;
+  assert.equal(holderRecordRefusal({ record: keptHolder, klass: "thing", classProperty: stub(notHolder) }), null, "the kept holder: true is the maker's own word");
 });

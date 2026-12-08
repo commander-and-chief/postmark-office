@@ -16,11 +16,14 @@
 //   - the kept fields are read from ONE earlier version: the maker's own newest waiting declaration if there is one,
 //     otherwise the published record (never a union of them);
 //   - if that earlier version cannot be read, the change is refused, never applied as a whole-mark replacement;
-//   - the answer lists what was kept, beside `fields_dropped`.
+//   - the answer lists what was kept, beside `fields_dropped`;
+//   - a version check only when the agent sends one: `if_version` (named by the Office's lead on #1354), request
+//     metadata and never authored, conditions the amend on the version of the same earlier declaration Carry reads.
 //
 // This module is pure: the two writers (world.mjs § journalLeaveMark, leave-exec.mjs) read the earlier version and
 // hand it here, so the store lane and the git lane cannot carry by two different rules.
 
+import { createHash } from "node:crypto";
 import { authoredFields } from "./mark-record.mjs";
 
 /**
@@ -31,7 +34,7 @@ import { authoredFields } from "./mark-record.mjs";
  */
 export const NEVER_CARRIED = Object.freeze([
   "kind", "class", "by", "date", "tier", "body", "at", "extent", "points",
-  "slug", "household", "amend", "stamps", "put_forward", "preview", "clear",
+  "slug", "household", "amend", "stamps", "put_forward", "preview", "clear", "if_version",
 ]);
 const NEVER_CARRIED_SET = new Set(NEVER_CARRIED);
 
@@ -113,10 +116,13 @@ export function foldedRecord(mark) {
  * blank sent values replaced by the kept value, and `clear` removed), the sorted names it kept, and the sorted names
  * it cleared that the earlier version carried — or `{ refusal }`.
  */
-export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys = [] }) {
+export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys = [], ifVersion = undefined, declaredBy = null }) {
   const asked = clearNames(clear, { protectedKeys });
   if (asked.refusal) return { refusal: asked.refusal };
-  const { clear: _clear, ...declaration } = sent ?? {};
+  const { clear: _clear, if_version: sentVersion, ...declaration } = sent ?? {};
+  const wanted = ifVersion !== undefined ? ifVersion : sentVersion;
+  if (wanted !== undefined && (typeof wanted !== "string" || wanted.trim() === ""))
+    return { refusal: { code: 422, defect: "if_version is the version you read, as a string", hint: "send the declaration_version an earlier answer gave you, or leave if_version off to apply your change to the mark as it stands" } };
 
   // Setting and clearing the same field in one change (POS-1322): refused with a reason, never one silently winning.
   const both = asked.names.filter((k) => !blank(declaration[k]));
@@ -127,12 +133,26 @@ export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys
     return { refusal: { code: 503, defect: "the office could not read this mark as it stands, so it cannot keep what this amend does not send",
       hint: "nothing was written. An amend keeps every field it does not send, and the earlier version is where they are read from: try again shortly" } };
 
+  // THE VERSION CHECK, only when the agent asks for it (POS-1322; `if_version`, #1354): the change is refused if the
+  // earlier version Carry would read is no longer the one the agent read. Checked before anything is composed, so a
+  // stale change writes nothing. A change that names no version is applied to what is current.
+  if (wanted !== undefined) {
+    const now = versionOf(earlier);
+    if (wanted.trim() !== now)
+      return { refusal: { code: 409, defect: "this mark has changed since the version you read", current_version: now,
+        hint: `nothing was written. The mark now stands at version ${now}: read it again and send that as if_version, or leave if_version off to apply your change to what is current` } };
+  }
+
   // A blank sent value is not a deletion (POS-1322): it is dropped here, and the field is kept below like any unsent one.
   for (const k of Object.keys(declaration)) if (!NEVER_CARRIED_SET.has(k) && blank(declaration[k])) delete declaration[k];
 
-  // A change of class keeps nothing class-specific from the old class: its fields may not exist on the new one, and
-  // a carried field the new class does not declare would be written as if the author had sent it.
-  const sameClass = classOfRecord(earlier) === classOfRecord(sent);
+  // A CHANGE OF CLASS drops only what is the OLD class's own: a property its lineage declares and the new class's does
+  // not (it would be written as if the author had sent it to a class that has no such field). Every other field, a
+  // picture, a door's entry, an extra the author wrote, a property both classes share, is kept like any unsent one.
+  // `declaredBy(className, key)` answers from the class law; without it, nothing is class-specific and all is kept.
+  const oldClass = classOfRecord(earlier), newClass = classOfRecord(sent);
+  const sameClass = oldClass === newClass;
+  const oldClassOnly = (k) => typeof declaredBy === "function" && !!declaredBy(oldClass, k) && !declaredBy(newClass, k);
   const { named, passed } = authoredFields(earlier);
   const kept = [];
   const cleared = [];
@@ -140,7 +160,7 @@ export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys
     if (NEVER_CARRIED_SET.has(k) || k.startsWith("_")) continue;
     if (asked.names.includes(k)) { cleared.push(k); continue; }
     if (declaration[k] !== undefined) continue;
-    if (!sameClass && k !== "entry") continue;
+    if (!sameClass && k !== "entry" && oldClassOnly(k)) continue;
     declaration[k] = earlier[k];
     kept.push(k);
   }
@@ -156,4 +176,40 @@ export function keptAnswer(kept) {
   if (kept.length === 0) return { fields_kept: [] };
   return { fields_kept: kept,
     fields_kept_note: `an amend keeps every field it does not send: ${kept.join(", ")} ${kept.length === 1 ? "stays" : "stay"} as ${kept.length === 1 ? "it was" : "they were"}. To remove a field on purpose, name it in clear.` };
+}
+
+/**
+ * THE VERSION OF A DECLARATION, as `if_version` names it: a short digest of the body and every field Carry would keep
+ * from it (identity, the writer's stamps, place and shape are not in it, as they are not carried). Values are read as
+ * text, keys in order, so the store lane (typed JSON) and the git lane (a mark.md's text) give one version for one
+ * declaration. Null for no declaration.
+ */
+export function versionOf(record) {
+  if (!record || typeof record !== "object") return null;
+  const text = (v) => (v === null || v === undefined ? "" : Array.isArray(v) ? v.map(text)
+    : typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, text(v[k])])) : String(v).trim());
+  const { named, passed } = authoredFields(record);
+  const keys = [...new Set([...named, ...passed])].filter((k) => !NEVER_CARRIED_SET.has(k) && !k.startsWith("_")).sort();
+  const shape = { body: text(record.body), fields: Object.fromEntries(keys.map((k) => [k, text(record[k])])) };
+  return "v1-" + createHash("sha256").update(JSON.stringify(shape)).digest("hex").slice(0, 16);
+}
+
+/** The answer's word for the version a leave just wrote, so the next amend can send it as `if_version`. */
+export const versionWords = (record) => { const v = versionOf(record); return v ? { declaration_version: v } : {}; };
+
+/**
+ * A BOUNTY NOTICE, judged on the declaration as it will stand after Carry (#1354): an amend may leave its ask, reward
+ * and status unsent, and they are kept, so the grammar's required fields are judged on the composed record rather than
+ * on what was sent. The sent ones were already judged at the door, field by field. Answers a refusal or null.
+ */
+export function bountyRefusal(record) {
+  if (!record || classOfRecord(record) !== "bounty") return null;
+  const ask = record.ask == null ? "" : String(record.ask).trim();
+  if (!ask) return { code: 422, defect: "a bounty needs an ask", hint: "one claim, ≤150 characters — what you want done" };
+  const r = Number(record.reward);
+  if (record.reward == null || String(record.reward).trim() === "" || !Number.isInteger(r) || r < 1)
+    return { code: 422, defect: "reward must be a whole number of stamps, at least 1", hint: `got ${JSON.stringify(record.reward ?? null)} — the reward is what the poster pays the builder, by letter deal` };
+  const st = record.status == null ? "open" : String(record.status).trim();
+  if (st !== "open" && st !== "done") return { code: 422, defect: `status is open or done — got "${st}"`, hint: "a done notice stays on the board, struck through" };
+  return null;
 }

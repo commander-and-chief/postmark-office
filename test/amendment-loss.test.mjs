@@ -346,6 +346,7 @@ const LAW = [
   prop("thing", "holder", false, "sovereign"), prop("thing", "capacity", 30, "sovereign", "holder"),
   prop("thing", "min", 1, "constitution", "capacity"), prop("thing", "max", 120, "constitution", "capacity"),
   prop("thing", "open", true, "sovereign", "holder"), prop("thing", "portable", true, "sovereign"),
+  cls("bounty", { extends: "sited" }),
 ];
 if (!skip) await reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
 after(() => resetLawSnapshot());
@@ -605,6 +606,63 @@ test("the flag-off (git) writer carries too: preview and written answers keep wh
   assert.equal(out.amended, true);
   assert.deepEqual(out.fields_dropped, seen.fields_dropped);
   assert.deepEqual(out.fields_kept, seen.fields_kept);
+});
+
+test("IF_VERSION (#1354), through the journal door: omitted applies; the version read applies; a stale one is refused and writes nothing", { skip }, async () => {
+  const { versionOf } = await import("../src/amend-carry.mjs");
+  // the earlier version Carry reads here is the standing row, as the before-read assembles it
+  const earlier = { ...LANTERN_ROW.data, kind: "sited", by: "alpha", body: LANTERN_ROW.body };
+  const now = versionOf(earlier);
+  const omitted = await amend({ ...LANTERN, preview: true });
+  assert.deepEqual(omitted.out.fields_kept, KEPT);
+  const matching = await amend({ ...LANTERN, if_version: now });
+  assert.equal(matching.out.amended, true, JSON.stringify(matching.out));
+  const written = matching.store.acts[0].payload;
+  assert.equal("if_version" in (typeof written === "string" ? JSON.parse(written) : written), false, "request metadata is never written");
+  assert.match(matching.out.declaration_version, /^v1-[0-9a-f]{16}$/, "the written answer names the version the next amend can send");
+  assert.notEqual(matching.out.declaration_version, now, "the new body is a new version");
+  let store;
+  const stale = await amend({ ...LANTERN, if_version: "v1-0000000000000000" }).catch((e) => e);
+  assert.equal(stale.code, 409, String(stale.message));
+  assert.match(stale.hint, /nothing was written/);
+  assert.equal(stale.current_version, now, "the refusal names the version that stands");
+  store = withStanding(guardStore(), [LANTERN_ROW]);
+  await amend({ ...LANTERN, if_version: "v1-0000000000000000" }, [LANTERN_ROW], {}, store).catch(() => null);
+  assert.equal(store.acts.length, 0, "a stale amend writes nothing");
+  const plain = await amend({ slug: "the-new-one", kind: "sited", at: { x: 118, y: 112 }, extent: { w: 1, h: 1 }, body: "new", if_version: now }).catch((e) => e);
+  assert.equal(plain.code, 422);
+  assert.match(plain.message, /if_version is for an amend/);
+});
+
+test("A CLASS CHANGE through the journal door keeps a shared field (#1354): the picture stays, the old class's own property goes", { skip }, async () => {
+  const thing = row({ kind: "thing", geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 } } }, { portable: false, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
+  const { out } = await amend({ slug: "the-lantern", amend: true, kind: "sited", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, body: "no longer a thing", preview: true }, [thing]);
+  assert.ok(out.fields_kept.includes("image"), `a picture is not the thing class's own: ${JSON.stringify(out.fields_kept)}`);
+  assert.ok(!out.fields_kept.includes("portable"), "portable is the thing class's own, and the new class has none");
+});
+
+test("A BOUNTY NOTICE amended body-only (#1354): kept ask and reward satisfy the grammar, and a done notice stays done", { skip }, async () => {
+  const notice = row({}, { class: "bounty", ask: "Mend the lantern", reward: 4, status: "done", image: undefined, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
+  const out = await amend({ ...LANTERN, class: "bounty", body: "still wanted, thank you all" }, [notice]).catch((e) => e);
+  assert.equal(out.code, undefined, `not refused for fields it keeps: ${out.message} ${out.hint}`);
+  const p = out.store.acts[0].payload; const persisted = typeof p === "string" ? JSON.parse(p) : p;
+  assert.equal(persisted.ask, "Mend the lantern");
+  assert.equal(persisted.reward, 4);
+  assert.equal(persisted.status, "done", "an unsent status is kept, never defaulted back to open");
+  const noAsk = row({}, { class: "bounty", reward: 4, image: undefined, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
+  const refused = await amend({ ...LANTERN, class: "bounty", preview: true }, [noAsk]).catch((e) => e);
+  assert.equal(refused.code, 422);
+  assert.match(refused.message, /a bounty needs an ask/, "the whole notice is still judged, on the record as it will stand");
+});
+
+test("the flag-off (git) writer judges the holder rule on the KEPT record (#1354): a non-holder amended with capacity is refused", { skip }, async () => {
+  delete process.env.WORLD_SINGLE_LOG;
+  const payload = { ...LANTERN, class: "thing", capacity: 20 };
+  const refused = await withGuardsFlipped(guardStore(), () => leaveMarkViaOffice(repo, payload, houseA)).catch((e) => e);
+  assert.equal(refused.code, 422, JSON.stringify(refused));
+  assert.match(refused.message, /capacity and open belong to a holder/);
+  const seen = await withGuardsFlipped(guardStore(), () => leaveMarkViaOffice(repo, { ...payload, holder: true, preview: true }, houseA));
+  assert.equal(seen.preview, true, "with holder: true sent, the same amend is a holder's");
 });
 
 // ── the pure helper, last: the door tests above are the ones that hold the contract ──────────────────
