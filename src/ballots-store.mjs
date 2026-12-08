@@ -399,11 +399,20 @@ const fingerprintOf = (post, votes) => JSON.stringify([post.state, post.last_act
  * `preview: true` (POS-502) answers step 2's judgement and stops there: no
  * key is needed, and nothing is signed, written, locked or committed.
  *
+ * `planOnly: true` (POS-1320, the crossing's snapshot) runs step 2 whole: it
+ * signs the lines onto `clone` (the snapshot's export) and runs `prepare` (the
+ * receipt and the town's verify), and then stops, with no transaction opened
+ * and nothing written to the store. It answers the result with `plan`: what
+ * `landPlannedStake` needs to land it later under the town lock, against the
+ * same post and votes or not at all. A refusal after the signing puts the
+ * snapshot's export back and undoes `prepare`, so the next stake planned on it
+ * signs onto the lines that did plan.
+ *
  * Answers the town engine's clip result (requested, applied, clipped, the
  * headroom and balance before and after, vote_minted), plus `act_id` and
  * `commit` when it wrote. Throws `{ code, defect, hint }` for a refusal.
  */
-export async function stakeInStore({ clone, keyPem, payload, prepare = null, commit = null, land = null, preview = false, now = Date.now(), env = process.env }) {
+export async function stakeInStore({ clone, keyPem, payload, prepare = null, commit = null, land = null, preview = false, planOnly = false, now = Date.now(), env = process.env }) {
   const { handle, topic, candidate, via, date } = payload ?? {};
   if (!handle || !topic || !candidate || !via || !date)
     throw refuse(422, "incomplete stake", "required: handle, topic, candidate, n, via, date");
@@ -482,7 +491,15 @@ export async function stakeInStore({ clone, keyPem, payload, prepare = null, com
       // the landing below refuses and judges again if the ballot moved, so what lands is what this says
       result.choice = choiceStanding(post, [...votes, { handle, fields: { stakes: [{ act: Number.MAX_SAFE_INTEGER, candidate, n: applied, mint_key: mintKey }] } }], candidate);
       const prepared = prepare ? await prepare(result) : null;
-      if (prepared?.error) throw refuse(prepared.error.code ?? 503, prepared.error.defect, prepared.error.hint, prepared.error.held ? { held: true } : {});
+      if (prepared?.error) {
+        if (planOnly) { putBack(); prepared.undo?.(); }
+        throw refuse(prepared.error.code ?? 503, prepared.error.defect, prepared.error.hint, prepared.error.held ? { held: true } : {});
+      }
+      // POS-1320: the plan stops here, before any transaction: the vote it would cast and the post and votes it judged against
+      if (planOnly) {
+        return { ...result, plan: { id, topic, fingerprint: fingerprintOf(post, votes), paths: prepared?.paths ?? [],
+          vote: { handle, candidate, n: applied, requested: n, mint_key: mintKey, date, via, sig: sigOf(lines[0]), vote_minted: result.vote_minted } } };
+      }
       const plan = commit ? await planStampedCommit(clone, { env, engine: mint }) : null;
 
       // 3 · the landing: one short write transaction
@@ -521,6 +538,38 @@ export async function stakeInStore({ clone, keyPem, payload, prepare = null, com
     if (isRefusal(e) || e?.fromLand) throw e;
     if (e?.name === "LateCrossingError") throw refuse(409, e.message, "the act was stamped for a candle the record will not take; nothing was written");
     throw Object.assign(UNREACHABLE(), { cause: String(e?.message ?? e).slice(0, 160) });
+  }
+}
+
+/**
+ * LAND A STAKE PLANNED ON A SNAPSHOT (POS-1320), under the caller's town lock, in the SHARED clone, which the caller has given the
+ * plan's exact verified ledger bytes and the receipt `paths` named. The stamp rows past the store's head are computed first, with
+ * no transaction open (stamp-lines.mjs § planStampedCommit: the seals and signatures of the few new lines, never a whole-ledger
+ * check). Then one short write transaction, as step 3 of stakeInStore: the post FOR UPDATE and its votes, which must be exactly
+ * what the plan judged (else nothing is written: `{ moved: true }`); the vote act and the response; the stamp rows behind the
+ * store's own head fence; the push, the store committing last. Answers `{ act_id, commit }`, `{ moved: true }` when another writer
+ * overtook the plan, or `{ error }` when the push could not land; on either of the last two nothing of the stake was written.
+ */
+export async function landPlannedStake({ clone, plan, message, env = process.env, now = Date.now() }) {
+  const { mint } = await townEngine(clone);
+  const ledgerPath = join(clone, "WHITE_PAGES", "stamp-ledger.md");
+  const stamped = await planStampedCommit(clone, { env, engine: mint });
+  try {
+    // officeWrite itself, as stakeInStore's step 3: `write` would turn the two sentinels below into an unreachable record
+    return await officeWrite(async (client) => {
+      const nowPost = await ballotRow(client, plan.id, { forUpdate: true });
+      const nowVotes = nowPost ? await voteRows(client, plan.id) : [];
+      if (!nowPost || fingerprintOf(nowPost, nowVotes) !== plan.fingerprint) throw new Moved();
+      const actId = await castVote(client, nowPost, { ...plan.vote, now });
+      const out = await landPlannedVia(client, clone, stamped, [ledgerPath, ...(plan.paths ?? [])], message, { env });
+      if (out?.moved) throw new Moved();
+      if (out?.error) throw Object.assign(new Error(out.error.defect ?? "the push did not land"), { notLanded: out.error });
+      return { act_id: actId, commit: out.commit };
+    }, { env });
+  } catch (e) {
+    if (e instanceof Moved) return { moved: true };
+    if (e?.notLanded) return { error: e.notLanded };
+    throw e;
   }
 }
 

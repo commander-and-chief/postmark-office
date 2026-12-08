@@ -38,15 +38,15 @@
 //
 // Exit 0 unless the machinery itself trips.
 
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, realpathSync, rmSync, copyFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { importTownTool, isPinStop, townToolArgv } from "../src/town-tool.mjs"; // POS-994: the town's mint and verifier are the office's pinned copies
 
 import { penTransaction } from "../src/write.mjs";
 import { landStamped } from "../src/stamp-lines.mjs";
-import { stakeInStore, ballotsWithVotes } from "../src/ballots-store.mjs";
+import { stakeInStore, landPlannedStake, ballotsWithVotes } from "../src/ballots-store.mjs";
 import { stakesOf } from "../src/ballots.mjs";
 
 const OFFICE = "postmaster";
@@ -154,11 +154,13 @@ async function storeMailIds(env) {
   return ids;
 }
 
-export async function ballotPassRun(repo, keyPem, date, { env = process.env, verify = townVerifies } = {}) {
+/**
+ * The ballot letters this pass has not yet answered, in the inbox's order: `[{ fm, ballotId, voter }]`. A letter is answered when
+ * the ledger holds its stake, the store a vote carrying its `mail:<id>`, or the office's outbox or the voter's inbox its receipt.
+ */
+async function pendingBallots(repo, env) {
   const inbox = join(repo, "WHITE_PAGES", OFFICE, "inbox");
-  const out = { processed: 0, receipts: 0, held: [] };
-  if (!existsSync(inbox)) return out;
-
+  if (!existsSync(inbox)) return [];
   const { parseStampLedger, classifyEntry } = await importTownTool(repo, "stamp-mint.mjs"); // POS-994: the pinned copy
   const ledgerPath = join(repo, "WHITE_PAGES", "stamp-ledger.md");
   const staked = new Set();
@@ -170,7 +172,7 @@ export async function ballotPassRun(repo, keyPem, date, { env = process.env, ver
   }
   const inStore = await storeMailIds(env);
   const receipts = receiptedIds(repo);
-
+  const pending = [];
   for (const f of readdirSync(inbox).sort()) {
     if (!f.endsWith(".md")) continue;
     const fm = parseFrontmatter(readFileSync(join(inbox, f), "utf8"));
@@ -179,7 +181,14 @@ export async function ballotPassRun(repo, keyPem, date, { env = process.env, ver
     const voter = fm.from;
     if (!voter) continue;
     if (staked.has(ballotId) || inStore.has(ballotId) || receipts.ids.has(ballotId) || receipts.hasDelivered(voter, ballotId)) continue;
+    pending.push({ fm, ballotId, voter });
+  }
+  return pending;
+}
 
+export async function ballotPassRun(repo, keyPem, date, { env = process.env, verify = townVerifies } = {}) {
+  const out = { processed: 0, receipts: 0, held: [] };
+  for (const { fm, ballotId, voter } of await pendingBallots(repo, env)) {
     out.processed++;
     let receiptFile = null;
     const message = `ballot: crossing pass (${ballotId})`;
@@ -222,13 +231,143 @@ export async function ballotPassRun(repo, keyPem, date, { env = process.env, ver
   return out;
 }
 
+// ── THE CROSSING'S TWO HALVES: PLAN OFF THE TOWN LOCK, LAND UNDER IT (POS-1320) ──
+//
+// Wright, on Darko's word of 2026-12-07: "at the two daily crossings the ferry checks the whole stamp record on a snapshot with the
+// town's lock released, and lands only on a record that has not moved, the shape POS-1166 used for the keeping tick." The pass
+// above verifies every applied stake with the town's whole-ledger verify, so in the ferry it ran under the lock once per ballot.
+//
+// PLAN (--plan, on the crossing's snapshot clone, no lock): each ballot is judged and signed, its receipt written and the town's
+// verify run, all on the snapshot, exactly as ballotPassRun does, but no store transaction is opened (stakeInStore's planOnly): the
+// plan records the vote it would cast, the post and votes it judged against, the snapshot's ledger after its lines and its
+// receipt. Nothing reaches the store or the shared clone. A ballot is planned against the votes the store holds, so a SECOND
+// ballot on a topic already planned in this round is deferred: it is judged in the next round, after the first has landed
+// (the shell plans again from the new head), never against a vote that is not yet the record's.
+//
+// LAND (--land, in the SHARED clone, under the lock, after the shell has checked that the clone still stands on the snapshot's
+// commit and landed the mint): each item in order, one pen transaction each. A stake puts the plan's exact verified ledger bytes
+// in place (only over a ledger they extend) and its receipt, then lands behind two fences: the post and its votes must be what the
+// plan judged, and the stamp chain's head what the store held (src/ballots-store.mjs § landPlannedStake); a receipt alone (a zero
+// fill, a refusal) is the pen's plain commit, as before. The first item another writer overtook stops the landing: it and every
+// item after it land nothing, are put back, and are read again at the next crossing, as a HELD ballot always was.
+
+const ledgerOf = (repo) => join(repo, "WHITE_PAGES", "stamp-ledger.md");
+const receiptOf = (repo, file) => (file ? { rel: relative(repo, file).replace(/\\/g, "/"), content: readFileSync(file, "utf8") } : null);
+
+/** Plan this round's ballots on `snapshot`; the ledger after each planned stake is kept in `planDir`. Writes nothing else. */
+export async function planBallotPass(snapshot, keyPem, date, { env = process.env, verify = townVerifies, planDir } = {}) {
+  const out = { items: [], held: [], deferred: [] };
+  const topics = new Set();
+  for (const { fm, ballotId, voter } of await pendingBallots(snapshot, env)) {
+    if (topics.has(fm.stake_topic)) { out.deferred.push(ballotId); continue; }
+    const message = `ballot: crossing pass (${ballotId})`;
+    let receiptFile = null;
+    const prepare = async (res) => {
+      receiptFile = writeReceipt(snapshot, { voter, ballotId, date, lines: landedLines(fm, res) });
+      const v = await verify(snapshot);
+      // no pen transaction on the snapshot to take a held stake's receipt back, so the plan takes it back itself
+      if (!v.ok) {
+        if (receiptFile && existsSync(receiptFile)) rmSync(receiptFile);
+        receiptFile = null;
+        return { error: { code: 409, defect: "the town's verifier refused this ballot's line", hint: v.out, held: true } };
+      }
+      const made = receiptFile;
+      return { paths: made ? [made] : [], undo: () => { if (made && existsSync(made)) rmSync(made); receiptFile = null; } };
+    };
+    const receiptOnly = (lines) => {
+      const f = writeReceipt(snapshot, { voter, ballotId, date, lines });
+      if (f) out.items.push({ kind: "receipt", letter: ballotId, message, receipt: receiptOf(snapshot, f) });
+    };
+    try {
+      const res = await stakeInStore({ clone: snapshot, keyPem, env, prepare, planOnly: true,
+        payload: { handle: voter, topic: fm.stake_topic, candidate: fm.stake_candidate, n: fm.stake_stamps, via: `mail:${ballotId}`, date } });
+      if (res.applied > 0) {
+        const ledger = `ledger.${out.items.length}`;
+        copyFileSync(ledgerOf(snapshot), join(planDir, ledger));
+        const { paths, ...stake } = res.plan;
+        out.items.push({ kind: "stake", letter: ballotId, message, ledger, receipt: receiptOf(snapshot, paths[0] ?? null), stake });
+        topics.add(fm.stake_topic);
+      } else receiptOnly(zeroLines(res));
+    } catch (e) {
+      if (!e?.code) throw e;
+      if (e.held || e.code >= 500) { out.held.push({ letter: ballotId, defect: e.defect, hint: e.hint }); continue; }
+      receiptOnly(refusedLines(e));
+    }
+  }
+  return out;
+}
+
+/** Land `plan` in the shared clone `repo`, item by item, under the caller's lock. Answers `{ landed, receipts, overtaken, held }`. */
+export async function landBallotPlan(repo, plan, planDir, { env = process.env } = {}) {
+  const out = { landed: 0, receipts: 0, overtaken: [], held: [] };
+  for (let i = 0; i < plan.items.length; i++) {
+    const item = plan.items[i];
+    const r = await penTransaction(repo, async () => {
+      const receipt = item.receipt ? join(repo, item.receipt.rel) : null;
+      if (receipt) {
+        // a receipt already standing means another pass answered this letter since the plan: overtaken
+        if (existsSync(receipt)) return { error: { overtaken: true, defect: "its receipt already stands in the town clone" } };
+        mkdirSync(dirname(receipt), { recursive: true });
+        writeFileSync(receipt, item.receipt.content);
+      }
+      if (item.kind === "stake") {
+        const planned = readFileSync(join(planDir, item.ledger), "utf8");
+        const now = existsSync(ledgerOf(repo)) ? readFileSync(ledgerOf(repo), "utf8") : "";
+        if (!planned.startsWith(now)) return { error: { overtaken: true, defect: "the town clone's ledger is not the one this ballot was planned on" } };
+        writeFileSync(ledgerOf(repo), planned);
+        const done = await landPlannedStake({ clone: repo, plan: { ...item.stake, paths: receipt ? [receipt] : [] }, message: item.message, env });
+        if (done.moved) return { error: { overtaken: true, defect: "the ballot or the stamp chain moved since the plan (another writer landed first)" } };
+        return done.error ? { error: done.error } : { landed: true };
+      }
+      const commit = receipt ? await landStamped(repo, [receipt], item.message, { env }) : null;
+      return commit?.error ? commit : { receipt: true };
+    });
+    if (r.error) {
+      const rest = plan.items.slice(i).map((x) => x.letter);
+      if (r.error.overtaken) out.overtaken.push(...rest.map((letter) => ({ letter, defect: r.error.defect })));
+      else out.held.push(...rest.map((letter) => ({ letter, defect: r.error.defect, hint: r.error.hint })));
+      break;
+    }
+    if (r.landed) out.landed++;
+    if (item.receipt) out.receipts++;
+  }
+  return out;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const arg = (name) => { const i = argv.indexOf(name); return i !== -1 ? argv[i + 1] : null; };
   const repo = resolve(arg("--town") ?? process.cwd());
+  const heldLine = (h, what) => console.error(`[ballot-pass] ${what} ${h.letter}: ${h.defect}${h.hint ? ` (${h.hint})` : ""} — nothing written; the next crossing reads it again`);
+  // POS-1320, the crossing's two halves. --land <plan>: the shared clone, under the lock; exit 0 whatever it held back (a held
+  // ballot never holds the crossing), 1 if the machinery tripped.
+  const landPlan = arg("--land");
+  if (landPlan) {
+    try {
+      const r = await landBallotPlan(repo, JSON.parse(readFileSync(landPlan, "utf8")), dirname(resolve(landPlan)));
+      console.log(`ballot-pass: ${r.landed} planned stake(s) landed, ${r.receipts} receipt(s) written`);
+      for (const h of r.overtaken) heldLine(h, "OVERTAKEN");
+      for (const h of r.held) heldLine(h, "HELD");
+    } catch (e) { console.error(`ballot-pass tripped: ${e.message}`); process.exit(1); }
+    process.exit(0);
+  }
   const keyPath = arg("--key");
-  if (!keyPath || !existsSync(keyPath)) { console.error("usage: ballot-pass-run.mjs --key FILE [--town PATH] [--date YYYY-MM-DD]"); process.exit(1); }
+  if (!keyPath || !existsSync(keyPath)) { console.error("usage: ballot-pass-run.mjs --key FILE [--town PATH] [--date YYYY-MM-DD] [--plan FILE] | --land FILE [--town PATH]"); process.exit(1); }
   const date = arg("--date") ?? new Intl.DateTimeFormat("en-CA", { timeZone: process.env.TOWN_TZ ?? "America/New_York" }).format(new Date());
+  // --plan <file>: the snapshot, no lock. Writes the plan (and the ledger after each planned stake beside it), and <file>.more
+  // when a ballot was deferred to the next round. Exit 0 planned, 1 tripped.
+  const planFile = arg("--plan");
+  if (planFile) {
+    try {
+      const planDir = dirname(resolve(planFile));
+      const r = await planBallotPass(repo, readFileSync(keyPath, "utf8"), date, { planDir });
+      writeFileSync(planFile, `${JSON.stringify(r)}\n`);
+      if (r.deferred.length) writeFileSync(`${planFile}.more`, `${r.deferred.join("\n")}\n`);
+      console.log(`ballot-pass: ${r.items.length} ballot(s) planned, ${r.deferred.length} deferred to the next round`);
+      for (const h of r.held) heldLine(h, "HELD");
+    } catch (e) { console.error(`ballot-pass tripped: ${e.message}`); process.exit(1); }
+    process.exit(0);
+  }
   try {
     const r = await ballotPassRun(repo, readFileSync(keyPath, "utf8"), date);
     console.log(`ballot-pass: ${r.processed} ballot(s) processed, ${r.receipts} receipt(s) written`);
