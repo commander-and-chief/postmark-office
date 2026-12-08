@@ -36,7 +36,7 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import { pinnedTown, pinTown } from "./helpers/pinned-town.mjs";
 import { DECOY_ENV } from "./helpers/town-tool-socket.mjs";
 import { makeSnapshot, verifierClosure } from "../tools/ferry-snapshot.mjs";
-import { checkRequest, runTool } from "../tools/town-tool-sandbox.mjs";
+import { checkRequest } from "../tools/town-tool-sandbox.mjs";
 import { readPins } from "../src/town-tool.mjs";
 
 const OFFICE = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -290,22 +290,40 @@ async function fakeSandbox(act, answer) {
   return { path, received, close: () => new Promise((r) => server.close(r)) };
 }
 const b64 = (s) => Buffer.from(s).toString("base64");
-const OWED_LINE = "  - ledger is 2 line(s) behind the derivation — mints owed, run the mint pass (not a tamper)";
+/**
+ * The client as the crossing runs it (deploy/ferry-crossing.sh § verify_snapshot): the CLI, in its own process, its output
+ * piped here. Never in this process: what the verifier says would go to this file's stdout, which is the test runner's own
+ * message channel (CI's node read a fake verifier's words there as a broken message, run 47985078000).
+ */
+function client(snap, socketPath, { owed = false, env = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [TOOL, "verify-snapshot", "--snapshot", snap, ...(owed ? ["--owed"] : [])],
+      { stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH, TOWN_TOOL_SOCKET: socketPath, ...env } });
+    let out = "", err = "";
+    child.stdout.on("data", (c) => { out += c; });
+    child.stderr.on("data", (c) => { err += c; });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, out, err }));
+  });
+}
+const OWED_LINE ="  - ledger is 2 line(s) behind the derivation — mints owed, run the mint pass (not a tamper)";
 
 test("the client sends the snapshot's realpath and TOWN_TZ alone, and refuses a run that changed the snapshot or left a symlink in it", { skip: posix }, async () => {
   const snap = join(fresh("snap"), "tree");
   write(snap, INPUTS);
   const real = realpathSync(snap);
   const runs = [
-    [null, 0, "a verify that changes nothing"],
-    [() => appendFileSync(join(real, "WHITE_PAGES/stamp-ledger.md"), "- forged\n"), 1, "a changed ledger"],
-    [() => write(real, { "WHITE_PAGES/new.json": "{}" }), 1, "a new file"],
-    [() => symlinkSync("/etc/passwd", join(real, "WHITE_PAGES/alice/link")), 1, "a symlink"],
+    [null, 0, null, "a verify that changes nothing"],
+    [() => appendFileSync(join(real, "WHITE_PAGES/stamp-ledger.md"), "- forged\n"), 1, /it changed the snapshot, which it may not/, "a changed ledger"],
+    [() => write(real, { "WHITE_PAGES/new.json": "{}" }), 1, /it changed the snapshot, which it may not/, "a new file"],
+    [() => symlinkSync("/etc/passwd", join(real, "WHITE_PAGES/alice/link")), 1, /a symlink is now in the snapshot: WHITE_PAGES\/alice\/link/, "a symlink"],
   ];
-  for (const [act, code, what] of runs) {
+  for (const [act, code, says, what] of runs) {
     const s = await fakeSandbox(act, {});
     try {
-      assert.equal((await runTool("verify-snapshot", snap, { socketPath: s.path, env: { TOWN_TZ: "Europe/London", GH_TOKEN: "x" } })).code, code, what);
+      const r = await client(snap, s.path, { env: { TOWN_TZ: "Europe/London", GH_TOKEN: "x" } });
+      assert.equal(r.code, code, `${what}: ${r.err}`);
+      if (says) assert.match(r.err, says, what);
       assert.deepEqual(s.received[0], { tool: "verify-snapshot", clone: real, env: { TOWN_TZ: "Europe/London" } });
     } finally { await s.close(); }
   }
@@ -323,7 +341,10 @@ test("--owed reads the sandbox's answer through the pure classifier: owed alone 
   ];
   for (const [answer, owed, code, what] of cases) {
     const s = await fakeSandbox(null, answer);
-    try { assert.equal((await runTool("verify-snapshot", snap, { socketPath: s.path, env: {}, owed })).code, code, what); }
-    finally { await s.close(); }
+    try {
+      const r = await client(snap, s.path, { owed });
+      assert.equal(r.code, code, `${what}: ${r.err}`);
+      assert.equal(/behind the mail and nothing else/.test(r.out), code === 0, `${what}: only owed alone is read as owed`);
+    } finally { await s.close(); }
   }
 });
