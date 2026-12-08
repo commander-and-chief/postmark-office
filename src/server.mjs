@@ -1497,6 +1497,9 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     if (req.method !== "GET") return bounce(res, 405, "GET only", "GET /me reads your own identity");
     if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, "GET /me tells you who you are at this door — sign in first. Connector lane: your client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate). Shell lane: Authorization: Bearer <household-key>. Guide: https://postmark.town/join/"); }
     const me = identityOf(key);
+    // THE OFFICE'S INVITER SENTENCE (POS-1433): the berth key's own receipt from its co-sign, a string or null. Explicit, after identityOf, and
+    // not gated on `key.berth`: a settled, upgraded berth key sheds that marker and must still carry it. Other keys have no berth, so no field.
+    if (me && (key.berth || key.keyKind === "berth-upgraded")) me.invite = typeof key.invite === "string" ? key.invite : null;
     // the registry view per handle — household is the primary column (2026-08-07)
     // POS-317: the household a payment by this account goes in, and the one
     // resident who holds its stamps, from the SAME function the payment watchers

@@ -96,7 +96,7 @@ export function oauthSchema(db) {
     CREATE TABLE IF NOT EXISTS berths  (slug TEXT PRIMARY KEY, token_hash TEXT UNIQUE,
       created INTEGER, expires INTEGER, card TEXT,
       cosigned_gh_id INTEGER, cosigned_gh_login TEXT, cosigned_at INTEGER,
-      from_town TEXT, rules_read_at INTEGER);
+      from_town TEXT, rules_read_at INTEGER, invite_receipt TEXT);
     CREATE TABLE IF NOT EXISTS key_claims (
       ask_hash TEXT PRIMARY KEY,          -- the capability: sha256 of the link's secret
       handle TEXT, token_hash TEXT UNIQUE,
@@ -130,6 +130,9 @@ export function oauthSchema(db) {
   // When the berth acknowledged the town's rules for visitors (POS-300,
   // visitor-rules.mjs). Null until then; the store's column is 051.
   try { db.exec("ALTER TABLE berths ADD COLUMN rules_read_at INTEGER"); } catch { /* already there */ }
+  // The Office's own sentence about the joiner's inviter, as the declaration committed it (POS-1433): kept at the berth co-sign, returned on
+  // /me as `invite`. Null for a berth with no inviter and for every berth co-signed before it; the store's column is 105.
+  try { db.exec("ALTER TABLE berths ADD COLUMN invite_receipt TEXT"); } catch { /* already there */ }
 }
 
 /** The housekeeping deletes. Exported for the suite's cleanup proofs (POS-485); the office runs it only through `sweepAfter`. */
@@ -574,6 +577,8 @@ export async function berthLookup(odb, db, clone, token) {
     // household sheds the berth marker entirely — its residents speak embodied,
     // from where they stand, like anyone else ashore.
     if (hh) return { ...hh, ghId: row.cosigned_gh_id, ghLogin: row.cosigned_gh_login, keyKind: "berth-upgraded",
+      // the Office's inviter sentence rides EVERY shape of this berth's key, the settled one that sheds `berth` included (POS-1433)
+      invite: row.invite_receipt ?? null,
       // cosigned rides the upgraded shape too — /api/me was answering false
       // beside /api/household's berth-cosigned tier (#1817, defect 2).
       cosigned: true,
@@ -584,6 +589,7 @@ export async function berthLookup(odb, db, clone, token) {
     household: null, handles: new Set(),
     cosigned: Boolean(row.cosigned_gh_id),
     rulesRead: Boolean(row.rules_read_at),
+    invite: row.invite_receipt ?? null,
   };
 }
 
@@ -1496,8 +1502,11 @@ async function handleOauthRoute(req, res, ctx) {
           { db: ctx.db, odb, dbPath: ctx.dbPath, mint: false, heardFrom: pending.slug });
         // THIS berth's row, by its token (POS-761): a sunset and re-boarding inside the founding
         // must never co-sign the stranger's row, which would let its key act as this household
-        const signed = await odb.run("UPDATE berths SET cosigned_gh_id = ?, cosigned_gh_login = ?, cosigned_at = ? WHERE slug = ? AND token_hash = ?",
-          pending.gh_id, pending.gh_login, now(), pending.slug, berth.token_hash);
+        // THE OFFICE'S INVITER SENTENCE (POS-1433), as the declaration committed it, kept on this same row so the berth key's /me can tell the
+        // joiner, bound to the same slug and token hash as the co-sign itself. Null when no inviter was named; never re-judged here.
+        const inviteReceipt = typeof admitted?.invite === "string" ? admitted.invite : null;
+        const signed = await odb.run("UPDATE berths SET cosigned_gh_id = ?, cosigned_gh_login = ?, cosigned_at = ?, invite_receipt = ? WHERE slug = ? AND token_hash = ?",
+          pending.gh_id, pending.gh_login, now(), inviteReceipt, pending.slug, berth.token_hash);
         if (signed?.changes !== 1)
           console.error(`[oauth] the berth co-sign for ${pending.slug} co-signed ${signed?.changes ?? "an unknown number of"} rows, not 1: the berth changed during the founding, and no other visitor's berth was co-signed`);
         // NO TELEPORT (POS-740, Darko 2026-10-21): the new resident's first

@@ -173,6 +173,8 @@ export const LANDED = {
     ELSE has_table_privilege('office_api', 'uat_live_attachments', 'SELECT') AND has_table_privilege('office_api', 'uat_live_attachments', 'INSERT')
       AND NOT has_table_privilege('office_api', 'uat_live_attachments', 'UPDATE') AND NOT has_table_privilege('office_api', 'uat_live_attachments', 'DELETE') END)
     ELSE false END` },
+  // 105 (POS-1433): the Office's own sentence about a joiner's inviter, kept on the berth row at the co-sign and returned on /me.
+  "105_berth_invite_receipt.sql": { probe: col("oauth_berths", "invite_receipt") },
 };
 
 /** The schema files in the order a store takes them — name order, as the CI floor applies them. */
