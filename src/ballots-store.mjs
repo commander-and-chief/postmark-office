@@ -584,7 +584,7 @@ export async function landPlannedStake({ clone, plan, message, env = process.env
   } catch (e) {
     if (e instanceof Moved) return { moved: true };
     if (e?.notLanded) return { error: e.notLanded };
-    if (landed) return { error: { ...LANDED_UNRECORDED, landed: true, held: true, commit: landed.commit ?? null, cause: String(e?.message ?? e).slice(0, 160) } };
+    if (landed) return { error: { ...LANDED_UNRECORDED, landed: true, held: true, commit: landed.commit ?? null } };
     throw e;
   }
 }
