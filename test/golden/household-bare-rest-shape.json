@@ -433,6 +433,10 @@
     "harness": {
      "description": "string",
      "type": "string"
+    },
+    "withdraw": {
+     "description": "string",
+     "type": "string"
     }
    },
    "teaches": "string"
