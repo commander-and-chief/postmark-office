@@ -1808,13 +1808,14 @@ export async function groundWithinReach(oriented, key = null) {
       const p = placeOf(r.id, view, mark);
       if (p?.[HELD_BY] != null) continue;
       // a drop since the last printout stands where it was set down, and prints there; one from before
-      // the first printout keeps the POS-138 words (whereThingStands); anything else stands where canon has it
+      // the first printout is read by whereThingStands (the owner's word, POS-1294); anything else stands where canon has it
       const stands = p?.source === "set-down" && !p.before_printout
         ? { where: p.at, source: "set-down", says: "set down here; the settlement prints it here" }
         : await hold.whereThingStands(r.id, {
           attachments, journal, fold: mark.at, centreOf, householdOf, stances,
           acceptedAmendsOf: (id) => setDownAmendRows(id).catch(() => null),
           settledWindowOf: () => settledWindow ??= setDownSettledWindow().catch(() => null),
+          ownershipOf: async (id) => (await import("./world-stance.mjs")).ownershipFor(id),
         });
       if (!stands?.where) continue; // a thing whose place cannot be derived is not "underfoot"
       // The reach is asked of the thing WHERE IT ACTUALLY STANDS, not where the
