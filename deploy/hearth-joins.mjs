@@ -241,7 +241,7 @@ export async function prepare({ town, liveTown = town, topic = TOPIC, now = Date
     else {
       const items = hearthItems(entries, { source });
       const rows = planQuestPays({ items, quest: QUEST, terms: engine.terms, houseOf,
-        isMeep: engine.isMeep, paid: engine.paid, lineOf: engine.lineOf, date: today, rejected: new Set() });
+        isMeep: engine.isMeep, paid: engine.paid, sameHouse: engine.sameHouse, lineOf: engine.lineOf, date: today, rejected: new Set() }); // POS-1398
       const digest = planDigest(rows);
       plan.pay.owed = owedRowOf({ rows, digest, date: today, town: liveTown, raised: new Date(now).toISOString() });
       log(`${tag} the ${QUEST} plan for ${today}: ${rows.filter((r) => r.owed).length} owed, digest ${digest}`);
