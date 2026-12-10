@@ -175,6 +175,8 @@ export const LANDED = {
     ELSE false END` },
   // 105 (POS-1433): the Office's own sentence about a joiner's inviter, kept on the berth row at the co-sign and returned on /me.
   "105_berth_invite_receipt.sql": { probe: col("oauth_berths", "invite_receipt") },
+  // 106 (POS-1451, carrying #1311): the event_rsvps view answers standing RSVPs only, so a withdrawn one is no guest to the earpiece (the file's only statement).
+  "106_event_rsvps_standing.sql": { probe: `${rel("event_rsvps")} AND pg_get_viewdef(to_regclass('public.event_rsvps')) LIKE '%state = ''standing''%'` },
 };
 
 /** The schema files in the order a store takes them — name order, as the CI floor applies them. */

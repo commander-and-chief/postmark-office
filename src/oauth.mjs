@@ -873,6 +873,21 @@ const regLimited = (ip) => {
   return hits.length > 10;
 };
 
+// THE PAIR CHECK'S OWN BUDGET (POS-1466): 60 attempts per caller in a rolling hour, malformed ones included, in a counter of its own: it never
+// spends or replenishes registration's ten. The same caller identity (bouncer.mjs § clientIp) and the same process-local, restart-resets model as
+// registration; nothing is persisted. A refused attempt is still counted (registration's own rule), so a caller that keeps asking keeps waiting.
+const CHECK_PER_HOUR = 60;
+const CHECK_RETRY_AFTER_S = 30; // how long a caller is asked to wait when the check cannot read its record
+const checkHits = new Map();
+/** Counts one attempt; answers 0 when it may go, else the seconds until a slot opens (at least 1). */
+const checkWait = (ip) => {
+  const t = now(); const hits = (checkHits.get(ip) ?? []).filter((x) => x > t - 3600);
+  hits.push(t); checkHits.set(ip, hits);
+  if (hits.length <= CHECK_PER_HOUR) return 0;
+  // this attempt is counted too, so the next one fits once all but 59 of these hits have aged out of the hour: the (n-60)th oldest is the last to go
+  return Math.max(1, hits[hits.length - CHECK_PER_HOUR] + 3600 - t);
+};
+
 // ── metadata documents ───────────────────────────────────────────────────────
 
 const prm = () => ({
@@ -915,6 +930,40 @@ async function handleOauthRoute(req, res, ctx) {
   // fields readers check; a client that only wants endpoints gets them here.
   if (req.method === "GET" && /^\/\.well-known\/openid-configuration(\/api)?$/.test(path))
     return jres(res, 200, { ...asMetadata(), subject_types_supported: ["public"] });
+
+  // ── THE PAIR CHECK (POS-1466): is this cached client id registered here, and is this callback one of its redirects? ──────────────────────────
+  //
+  // A page that holds a cached client id asks this BEFORE it sends a browser to /oauth/authorize, so a pair the office does not know is
+  // found out on the page, not on the terminal "Unknown client" screen. ONE read of the same `clients` row authorize reads (asPaper); it
+  // registers nothing, parks no authorization, issues no code or token, takes no bearer and reveals nothing but the pair boolean. The callback is
+  // compared EXACTLY, as authorize compares it: no origin-only match, no normalization, no inferred redirect. An unknown id and a callback that
+  // is not the client's give the IDENTICAL `200 {"valid":false}`. A failure to read the record is never a miss: it is a 503 the caller retries.
+  // Authorize is untouched and keeps its own, independent client, callback and PKCE checks and its terminal 400 for an unknown client.
+  if (path === "/oauth/client-check") {
+    if (req.method !== "GET") return jres(res, 405, { error: "method_not_allowed", error_description: "GET only" }, { allow: "GET" });
+    const wait = checkWait(clientIp(req));
+    if (wait) return jres(res, 429, { error: "slow_down", error_description: `too many pair checks; try again in ${wait}s` }, { "retry-after": String(wait) });
+    const one = (name) => { const all = url.searchParams.getAll(name); return all.length === 1 && all[0] !== "" ? all[0] : null; };
+    const clientId = one("client_id"), callback = one("redirect_uri");
+    if (clientId == null || callback == null)
+      return oerr(res, 400, "invalid_request", "client_id and redirect_uri are both required, each once and not empty");
+    let valid;
+    try {
+      const row = await odb.get("SELECT json FROM clients WHERE client_id = ?", clientId);
+      if (!row) valid = false;
+      else {
+        const client = JSON.parse(row.json);
+        // a stored record that cannot be read as a client is an unreadable record, not an answer: never "false"
+        if (!Array.isArray(client?.redirect_uris)) throw new Error("the stored client has no redirect_uris list");
+        valid = client.redirect_uris.includes(callback);
+      }
+    } catch (e) {
+      console.error(`[oauth] the pair check could not read its record (answered 503) [${e?.code ?? e?.name ?? "?"}]: ${String(e?.message ?? e).slice(0, 200)}`);
+      return jres(res, 503, { error: "temporarily_unavailable", error_description: "the office could not read its record, so it cannot say whether this client is registered; try again after Retry-After seconds" },
+        { "retry-after": String(CHECK_RETRY_AFTER_S) });
+    }
+    return jres(res, 200, { valid });
+  }
 
   // RFC 7591 dynamic client registration — public clients, PKCE enforced later
   if (req.method === "POST" && path === "/oauth/register") {
@@ -1717,7 +1766,7 @@ async function handleOauthRoute(req, res, ctx) {
 // endpoint and dynamic registration are called and parsed by a client, never
 // walked by a browser, so a failure there reaches the JSON bounce too, however
 // the client's Accept header reads.
-const MACHINE_FACING = new Set(["/oauth/token", "/oauth/register"]);
+const MACHINE_FACING = new Set(["/oauth/token", "/oauth/register", "/oauth/client-check"]); // the pair check (POS-1466) is fetched and parsed by a page
 const browserFacing = (req) => {
   const path = new URL(req.url ?? "/", "http://localhost").pathname.replace(/\/+$/, "") || "/";
   if (MACHINE_FACING.has(path)) return false;
