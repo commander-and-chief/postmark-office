@@ -281,7 +281,8 @@ test("the interval · the year's-end album (13 December to 6 January, 24 days) i
   assert.deepEqual(moved.amended, ["ends"]);
   await refusedWith(hostAtOffice({ event: event.id, ends: iso(s + 31 * D + 60_000) }, WRIGHT, { now }), 422, /at most 31 days/);
   await refusedWith(hostAtOffice({ ...long, title: "Thirty-one days and a minute", ends: iso(s + 31 * D + 60_000) }, WRIGHT, { now }), 422, /at most 31 days/);
-  assert.equal(pen.rows().length, 2, "post and amend; the refusals wrote nothing");
+  assert.deepEqual(pen.rows().map((a) => a.action), ["post", "amend", "announce"], "post, amend and (POS-1393) the office's notice for the moved end; the refusals wrote nothing");
+  assert.equal(JSON.parse(pen.rows()[2].payload).office, true, "the third row is the office's own schedule-change notice (POS-1393)");
 });
 
 test("a point place: the payload keeps the absolute point, the act anchors to the world with the point as its offset", async () => {
