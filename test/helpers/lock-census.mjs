@@ -41,11 +41,16 @@ export function markArgs(args, parsed, id, file) {
   return [...args.slice(0, parsed.at + 1), "/bin/sh", "-c", script, "census", ...parsed.cmd];
 }
 
+// Only suite-shard.mjs's per-file shape, <out>/sparse/<file>.txt: the shard
+// runner itself carries sparse-guard's root name (<tmp>/sparse-misses-<pid>.txt)
+// and is left alone. A census that can't write never breaks a run.
 const misses = process.env.POSTMARK_SPARSE_MISSES;
-if (process.platform === "linux" && misses && !globalThis.__lockCensus) {
+let dir = null;
+if (process.platform === "linux" && misses && basename(dirname(misses)) === "sparse" && !globalThis.__lockCensus) {
+  try { dir = join(dirname(dirname(misses)), "locks"); mkdirSync(dir, { recursive: true }); } catch { dir = null; }
+}
+if (dir) {
   globalThis.__lockCensus = true;
-  const dir = join(dirname(dirname(misses)), "locks");
-  mkdirSync(dir, { recursive: true });
   const out = join(dir, basename(misses).replace(/\.txt$/, ".jsonl"));
   const role = basename(process.argv[1] ?? "?");
   let n = 0;
