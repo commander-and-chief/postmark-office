@@ -941,7 +941,7 @@ export async function whereThingStands(thingId, {
         const says = owner == null
           ? `${stood}. Whose it is could not be read here: a take or a set-down never moves ownership, so it stays its owner's, lent, until the owner's house says otherwise; ${printed}`
           : sameHousehold(owner, setter, householdOf).same
-            ? `${stood}, and it is ${owner}'s now, by its owner's own act; ${printed}`
+            ? `${stood}, and it is ${owner}'s now; ${printed}`
             : own.outing?.word?.stance === "opposed"
               ? `${stood}. It is ${owner}'s, and ${owner}'s house has asked for it back: the next settlement returns it to ${owner}'s hands, or onto ${owner}'s parcel if their hands are full; ${printed}`
               : `${stood}. It is ${owner}'s, lent to ${setter}: ${owner}'s house may welcome it (then it is ${setter}'s to keep) or ask for it back (the next settlement returns it); ${printed}`;
