@@ -35,12 +35,17 @@
 // ledger's. It runs only when the verdict is red (a whole replay of the ledger
 // costs a minute or two), and its verdict is in the red's message.
 //
-// THE CAN-FAIL FLIPS (each reds "the town's verifier is green on the re-signed
-// real ledger", with the control still green):
-//   · tools/stamp-sandbox.mjs § carryRuledSignatures returns [] before writing:
-//     the ruled welcomes stamp-verify names by signature are not carried;
+// THE CAN-FAIL FLIPS (run at town e9cb5e87, 2026-12-10; each restored and checked):
+//   · tools/stamp-sandbox.mjs § carryRuledSignatures keeps its list but skips
+//     its writeFileSync: the verifier reds, the control green ("line 14751:
+//     LAWFUL fails — welcome names household "login:postmark-pen"", a ruled
+//     welcome stamp-verify names by signature);
 //   · tools/stamp-sandbox.mjs § resignLedger drops the `canonical.split(tok)`
-//     rewrite: a correction burn still names its mint's OLD signature.
+//     rewrite: the verifier reds, the control green ("line 21582: LAWFUL fails
+//     — …/briefed-recredit is not followed by the burn of the mint it
+//     corrects", the w45 freshen's own red);
+//   · carryRuledSignatures returns [] before writing anything: reds at "the
+//     re-sign carried a ruled exception", before the verifier runs.
 
 import test from "node:test";
 import assert from "node:assert/strict";
