@@ -21,6 +21,7 @@
 // No town clone (an operator's machine without one): nothing is set, and the
 // suites that need the clone skip by their own names as before.
 
+import "./lock-census.mjs"; // POS-1468 MEASUREMENT ONLY: reverted before the fix lands
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
