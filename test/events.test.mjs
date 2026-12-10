@@ -22,10 +22,11 @@ import {
 // POS-1035: every new event stakes 20 through the executor, which holds the town lock and signs the ledger. These are the post
 // machine's own tests on a stub pen (no town, no store), so the stake is taken in-process here, its ledger landing a no-op: the
 // money itself is proved on a real town and store in event-sparks.test.mjs. The row and receipt carry the stake as they would.
-stakeExecutorForTests(async (p, env) => (p.mode === "post"
+const STAKE_IN_PROCESS = async (p, env) => (p.mode === "post"
   ? postStakedEvent(p.handle, p.input, { now: p.now, env, door: p.door,
     stake: { id: await nextEventId(p.handle, p.input?.title, { now: p.now, env }), n: 20, by: p.handle, land: async () => ({}) } })
-  : closeStakedEvent(p.handle, p.id, { now: p.now, env, door: p.door, stakeReturn: { n: 20, to: p.handle, land: async () => ({}) } })));
+  : closeStakedEvent(p.handle, p.id, { now: p.now, env, door: p.door, stakeReturn: { n: 20, to: p.handle, land: async () => ({}) } }));
+stakeExecutorForTests(STAKE_IN_PROCESS);
 import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX, scheduleNoticeText } from "../src/events.mjs";
 import { compareRebuild, dryRun, NEVER_TOUCHED_LINE } from "../world2/tools/events-rebuild.mjs";
 
@@ -1317,6 +1318,69 @@ test("POS-1133 · the refusal lives in the creation rule alone: judgePlaceShape 
     assert.equal(isBareOrigin(p), false, JSON.stringify(p));
   assert.equal(refuseBareOrigin({ at: { x: 4, y: 0 } }).at.x, 4, "a real point passes through");
   assert.throws(() => refuseBareOrigin({ at: { x: 0, y: 0 } }), (e) => e.defect === ORIGIN_SENTENCE);
+});
+
+// ── POS-1135: a top-level `preview` on a valid host request ──────────────────────────────────────────────────────────────
+//
+// Filed from POS-1133's hand-in (office #1138): "a TOP-LEVEL preview:true on a VALID host request WRITES a real event today".
+// `host` declares no preview and takes no dry run. In args it is refused by name; at the top level it was dropped on the way to
+// the writer, so the request posted the event and, since POS-1035, staked the resident's stamps. The fix refuses it before the
+// writer, in the words args already hears. No dry run is built. The bare-Origin preview (POS-1133) keeps its own refusal, above.
+const stakeCounted = () => {
+  const seen = { posts: 0 };
+  stakeExecutorForTests(async (p, env) => { if (p.mode === "post") seen.posts++; return STAKE_IN_PROCESS(p, env); });
+  return seen;
+};
+
+// THE PUBLIC REQUEST, not a helper: household { do: "host" } through the apex, as POST /household reaches it.
+test("POS-1135 · the real door: a top-level preview on an otherwise valid NEW host request is refused by name, as in args; no act, no post, no stake", async (t) => {
+  t.after(() => stakeExecutorForTests(STAKE_IN_PROCESS));
+  const { householdApex } = await import("../src/household-apex.mjs");
+  const { pen, events } = setup();
+  const staked = stakeCounted();
+  const now = Date.now();
+  const base = { title: "Office Hours", invitation: "Come by.", ...at(now) };
+  // the args door's answer, which this fix leaves alone: the words the top level must now hear too
+  const inArgs = await householdApex({ do: "host", args: { ...base, place: { at: { x: 120, y: 64 } }, preview: true } }, WRIGHT, {});
+  const want = [inArgs.error, inArgs.code, inArgs.defect, inArgs.hint, inArgs.unknown_fields];
+  assert.deepEqual(want.slice(0, 3), ["bounce", 422, "host does not take: preview"]);
+  for (const [what, call] of [
+    ["preview: true beside args", { do: "host", preview: true, args: { ...base, place: { at: { x: 120, y: 64 } } } }],
+    ["preview: true, every field at the top level", { do: "host", ...base, place: { mark: "current-the-reader/the-snug-harbour" }, preview: true }],
+    ["preview: false at the top level (host takes no preview at either level)", { do: "host", preview: false, args: { ...base, place: { at: { x: 0, y: 3 } } } }],
+  ]) {
+    const r = await householdApex(call, WRIGHT, {});
+    // the behaviour first, so a red names the write; the refusal's words last
+    assert.equal(staked.posts, 0, `${what}: a preview reached the stake executor, so a resident's stamps were staked`);
+    assert.equal(events.size, 0, `${what}: a preview posted the event`);
+    assert.equal(pen.rows().length, 0, `${what}: a preview wrote an act`);
+    assert.deepEqual([r.error, r.code, r.defect, r.hint, r.unknown_fields], want,
+      `${what}: refused before the writer, in the args door's words. Got ${JSON.stringify(r).slice(0, 240)}`);
+  }
+  // CONTROL: the same request without preview hosts through the same door and stakes, so the refusal above is the rule, not the harness
+  const ok = await householdApex({ do: "host", args: { ...base, place: { at: { x: 120, y: 64 } } } }, WRIGHT, {});
+  assert.equal(ok.error, undefined, JSON.stringify(ok).slice(0, 240));
+  assert.equal(staked.posts, 1, "the plain request reached the stake executor");
+  nothingWritten(pen, events, 1);
+  assert.equal([...events.values()][0].title, "Office Hours");
+});
+
+test("POS-1135 · an amendment (host with event:) asked as a top-level preview is refused the same way and changes nothing; without preview it amends", async () => {
+  const { householdApex } = await import("../src/household-apex.mjs");
+  const { pen, posts } = setup();
+  const made = await hostAtOffice(HOST(Date.now()), WRIGHT);
+  const id = made.event.id;
+  const acts = pen.rows().length;
+  const before = JSON.stringify(posts.get(id));
+  const r = await householdApex({ do: "host", preview: true, args: { event: id, title: "Renamed" } }, WRIGHT, {});
+  assert.equal(pen.rows().length, acts, "an amend act was written under preview");
+  assert.equal(JSON.stringify(posts.get(id)), before, "the event row changed under preview");
+  assert.deepEqual([r.error, r.code, r.defect, r.unknown_fields], ["bounce", 422, "host does not take: preview", ["preview"]], JSON.stringify(r).slice(0, 240));
+  // CONTROL: the same amendment without preview is written
+  const ok = await householdApex({ do: "host", args: { event: id, title: "Renamed" } }, WRIGHT, {});
+  assert.equal(ok.error, undefined, JSON.stringify(ok).slice(0, 240));
+  assert.equal(pen.rows().length, acts + 1);
+  assert.equal(posts.get(id).title, "Renamed");
 });
 
 
