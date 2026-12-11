@@ -270,8 +270,9 @@ test("5 · owed entries raise ONE row with the digest the quest pass itself prin
   const printed = []; const code = await questMain(["--town", dir, "--quest", "hearth-entry", "--date", "2026-12-02"], { log: (s) => printed.push(s), err: (s) => printed.push(`ERR ${s}`), env: {} });
   assert.equal(code, 0, printed.join("\n"));
   assert.equal(row.digest, /^digest: (sha256:[0-9a-f]{16})$/m.exec(printed.join("\n"))?.[1], "the row's digest is the pass's own");
-  assert.match(row.apply, /^node tools\/quest-pay-plan\.mjs --town \S+ --quest hearth-entry --date 2026-12-02 --apply --key \S+ --expect sha256:[0-9a-f]{16}$/);
-  assert.ok(row.apply.endsWith(`--expect ${row.digest}`), "the command that applies exactly this plan");
+  // until 2026-12-10 the bare `node tools/…` command; since POS-1497 the box's road around it, as the pass prints it
+  assert.match(row.apply, /^sudo -n bash -c "set -a; \. \/etc\/postmark-office\.env; set \+a; cd \/srv\/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=\/home\/meepo node tools\/quest-pay-plan\.mjs --town \S+ --quest hearth-entry --date 2026-12-02 --apply --key \S+ --expect sha256:[0-9a-f]{16}"$/);
+  assert.ok(row.apply.endsWith(`--expect ${row.digest}"`), "the command that applies exactly this plan");
   assert.match(row.plan, /^quest pay plan for hearth-entry — 4 Hearth entr\(ies\) qualify, 0 already paid, 2 pay nothing, 2 owed \(20 stamps\), dated 2026-12-02/,
     "the town's own default and ada's second design pay nothing");
   assert.match(l.all(), /OWED hearth:ember · ada · gh:91 · 10/);
