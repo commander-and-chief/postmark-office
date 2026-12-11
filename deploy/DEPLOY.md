@@ -4095,19 +4095,20 @@ The declaration already builds the Office's sentence about the inviter (`src/arr
 Box steps (Jetto's hand, never a lane's):
 
 1. **Apply and prove 105 BEFORE the code, on every store that serves the release:** prod's (`world2_dev`) before the ship, and the Testing site's (`world2_uat`) before a carry to it.
-   - **Why the order.** The co-sign's statement names the column, so the new code on a store without it fails at the new-house co-sign, after the declaration has run. Read from `src/oauth.mjs`, not walked: the statement comes after `declareViaOffice`, so by then the house is founded and the berth is not bound, and the error falls to the co-sign's catch, whose page says "The declaration bounced" and "Nothing was founded".
+   - **Why the order.** The co-sign's statement names the column, so the new code on a store without it fails at the new-house co-sign, after the declaration has run. Read in `src/oauth.mjs`, not walked: on a store without the column the statement fails after the declaration has founded the house (it runs after `declareViaOffice`), the berth is left unbound, and the error falls to the co-sign's catch, so the person is shown "The declaration bounced … Nothing was founded".
    - **What was measured, and what was only read.** On 10 December 2026, on the Testing site's store, the statement's shape was planned, never run: before 105, `EXPLAIN UPDATE oauth_berths SET …, invite_receipt = NULL WHERE false` failed on the missing column; after 105 was applied there as `world2_owner`, the same plan succeeded and the probe below read true. The co-sign itself was not walked. The Testing site's office, still on 9 December's tree, kept serving on the store with 105, as the header says an older office will.
    - **Approving the train PR IS the deploy** (§ The auto-deploy), so the SQL cannot come from the tag. Source it from the reviewed commit, or from `train/2026-w50`, where #1358 landed as `d90176be`; the 105 file is the same at both.
-   - The pipe is 094's above, with 105's file name:
+   - **The session waits at most 5 s for the lock.** 105's file sets no `lock_timeout` (094's sets 5 s inside its own transaction), and without one its `ALTER` would wait behind a long transaction on `oauth_berths` and queue every berth read behind it. So the block sets the same 5 s in the session, before the file runs (`SET lock_timeout = 5000`, in milliseconds). If it times out (`canceling statement due to lock timeout`, `lock_not_available`), nothing has changed: wait for the long transaction to finish and run the block again. It is `ADD COLUMN IF NOT EXISTS`, so a re-run is safe.
+   - The pipe is 094's above, with 105's file name and the session's timeout:
    ```sh
    CLONE=G:/Postmark/repo-clones/wright/office
    REF=d90176be47a67edcb145d1c41a185fd448f08e7e   # #1358's merge into train/2026-w50; or REF=origin/train/2026-w50
    git -C $CLONE fetch -q origin
    git -C $CLONE show "$REF:world2/schema/105_berth_invite_receipt.sql" | ssh meepo-ec2 'set -e
      DB=$(sudo sed -n "s|^WORLD2_PG_URL=.*/\([^/?\"]*\).*|\1|p" /etc/postmark-office.env); echo "db: $DB"; test -n "$DB"
-     sudo -n -u postgres psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "SET ROLE world2_owner;" -f -'
+     sudo -n -u postgres psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "SET ROLE world2_owner;" -c "SET lock_timeout = 5000;" -f -'
    ```
-   On the Testing site, the same file from the same commit, applied as `world2_owner` to `world2_uat`.
+   On the Testing site, the same file from the same commit, applied as `world2_owner` to `world2_uat`, with the same 5 s timeout in the session.
 
    Proof, on the box (the probe `world2/tools/migrations-landed.mjs` holds for 105):
    ```sh
