@@ -137,11 +137,11 @@ test("POS-1529: the crossing's working clone copies every object (none hard-link
     assert.equal(r.status, 0, `work_at refused: ${r.stderr}`);
     const work = join(snap, "work");
     assertMadeAt(work, town.first);
+    assert.equal(existsSync(join(work, ".git", "objects", "info", "alternates")), false, "the working clone borrows the town clone's object store (alternates)");
     const objects = filesUnder(join(work, ".git", "objects"));
     assert.ok(objects.some((f) => f.endsWith(".pack")) && objects.length > 2, `the fixture's pack and loose objects did not reach the working clone: ${objects.length} files`);
     assert.deepEqual(objects.filter((f) => statSync(f).nlink > 1).map((f) => f.slice(work.length)), [],
       `POS-1529: "make the working clone without hard links": these objects are hard-linked to the town clone's`);
-    assert.equal(existsSync(join(work, ".git", "objects", "info", "alternates")), false, "the working clone borrows the town clone's object store (alternates)");
     // the town clone's objects go (a repack, a gc, a clone moved): the plan's clone still holds its whole commit
     renameSync(town.dir, `${town.dir}.gone`);
     assert.equal(git(work, "cat-file", "-t", town.first), "commit");
