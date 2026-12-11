@@ -20,11 +20,13 @@
 //      belt keep the plain push. tick-and-ferry-whole-or-nothing.test.mjs drives races through the whole shipped crossing.
 //
 // FLIPS (each reddens the named tests; restore with `git checkout HEAD -- deploy/ferry-crossing.sh`):
-//   · push_once_more: `return 1` straight after the first refused push (the retry removed)          → 1, 1 (gate), 3 red
+//   · push_once_more: `return 1` straight after the first refused push (the retry removed)          → 1, 1 (gate), 2, 3, 4 red (0, 5, 6 stay green)
 //   · push_once_more: match any refusal, not only "(fetch first)"                                    → 5 reds
-//   · push_once_more: drop the guard's `if … diff --quiet … fi`                                      → 4 reds
+//   · push_once_more: drop the guard (`if false && …`)                                               → 4 reds
 //   · push_once_more: drop `rebase --abort`                                                          → 2 reds (left mid-rebase)
-//   · push_once_more: loop the last push (`until … push; do :; done` bounded at 3)                   → 3 reds (a third push)
+//   · push_once_more: push a third time on a second refusal (`push || push || …`)                    → 3 reds (a third push)
+//   · the mint's line: `push_once_more "the mint"` in place of `git push -q`                         → 6 reds (and the whole crossing's mint race)
+// (each run at d99c1147 on 11 December 2026, one flip at a time, restored with `git checkout HEAD --` and checked by `git diff --quiet`)
 //   node --test test/ferry-push-once-more.test.mjs
 
 import { test } from "node:test";
