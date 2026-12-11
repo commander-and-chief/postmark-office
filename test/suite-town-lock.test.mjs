@@ -5,7 +5,8 @@
 // held, and passes after)."
 //
 // THE CAUSE, MEASURED. A census of every flock in CI run 48674692068 (POS-1468's PR): a shard runs four files at once in
-// ONE checkout, and 26 files took the checkout's one town.lock (src/town-lock.mjs § townLockPath, with TOWN_LOCK unset).
+// ONE checkout; 45 files took a flock, and 30 of them took the checkout's one town.lock (src/town-lock.mjs §
+// townLockPath, with TOWN_LOCK unset).
 // dev-rehearsal-local holds it exclusively for 30 to 42 s at a time (its stamp-mint and stamp-verify jobs, under flock
 // -w 300), so a sibling's write that asked during one of those holds waited out flock -w 30 and came back LOCK_BUSY: "the
 // office pen is busy — other writes hold the town lock" (wld74-reader-boundary and world-journal, 9 December).
