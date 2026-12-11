@@ -2264,8 +2264,13 @@ its two unit files.
 
 **Never on prod.** Prod binds no trust file, and every stamp verifier behaves
 exactly as before (with `STAMP_UAT_TRUST` unset or empty). This section teaches
-the UAT install; it has not been applied anywhere, and nothing here is a
-successful UAT crossing.
+the UAT install, and the Testing site's box (town-rig) has it: read there on
+11 December 2026, `/etc/postmark-uat/stamp-trust.json` (`root:root`) and a
+`uat-stamp-trust.conf` drop-in on five units (named below), all dated
+28 November 2026. Prod is unchanged. Whether a Testing-site crossing has since
+landed a Testing-site-signed mint is not known here: that day its keep tick
+said "mint catch-up OFF — the ledger arrived red", and its ferry refused at the
+verify.
 
 UAT signs its own mints with its own key, so its stamp ledger is a prod-signed
 prefix followed by UAT-signed lines. The town verifier takes a handoff (the base
@@ -2288,11 +2293,17 @@ operator-owned file, read through `src/stamp-trust.mjs`:
 - **The office's own consumers** read `STAMP_UAT_TRUST` from their own
   environment, with the same path: `postmark-office.service` (the admission
   replay and the store's stamp chain), `postmark-ferry.service` (the store mint
-  pass), `postmark-office-keep.service` (the keep tick's verify), and the dev
+  pass), `postmark-office-keep.service` (the keep tick's verify),
+  `postmark-office-keep-by-hand.service` (the same tick by hand: the same
+  `deploy/office-keep.sh` under the same env files), and the dev
   rehearsal's parity gate (`world2/tools/stamp-mint-parity.mjs`) when it runs
   there. Each gets `Environment=STAMP_UAT_TRUST=/etc/postmark-uat/stamp-trust.json`
-  in a UAT-only drop-in of its own. **That is a later operator install piece:
-  documented here, not applied, and no drop-in for it ships in this tree.**
+  in a UAT-only drop-in of its own. **On the Testing site the four units' drop-ins
+  are installed (`uat-stamp-trust.conf`, that one line each, 28 November 2026),
+  made by hand on the box: no drop-in for them ships in this tree.** The fifth
+  drop-in there is the town-tool sandbox's, the tree's own file above.
+- **A known defect (POS-1546):** with the variable set, the keep tick's
+  two-step mint (prepare, then land) does not pass the key rule and refuses.
 - **Rollback:** remove the drop-ins and `daemon-reload`. With the variable gone,
   every path is production's again.
 
