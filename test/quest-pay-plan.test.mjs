@@ -569,6 +569,11 @@ test("hearth: --accept-author pays one named entry by its corrected author, show
     assert.equal(planDigest(before.filter((r) => !r.accepted)), d0, "a plan with no acceptance digests as it did");
     const hint = renderApplyHint(d1, { town: "/t", quest: HQ, discussion: null, date: "2026-11-14", keyPath: "/k", rejected: new Set(), accepted: new Set(["hearth:hoard"]) });
     assert.match(hint, /--date 2026-11-14 --accept-author hearth:hoard --apply --key \/k --expect sha256:/, "the apply command carries the flag");
+    // POS-1265 with POS-1497, together: the accepted plan's command is the box's road whole (post-award-plan.mjs § ON_THE_BOX), and
+    // the flag rides INSIDE it, before --apply --key … --expect …, never outside the road nor dropped from it
+    assert.equal(hint, `digest: ${d1}\napply exactly this plan with:\n  sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=/home/meepo ` +
+      `node tools/quest-pay-plan.mjs --town /t --quest hearth-entry --date 2026-11-14 --accept-author hearth:hoard --apply --key /k --expect ${d1}"\n`,
+      "an accepted author's apply command is on the box's road and names the flag (POS-1265, POS-1497)");
     // THE RECEIPT names the entry, the correcting sha and the acceptance by flag
     const receipt = receiptMessage(rows.filter((r) => r.owed), { quest: HQ });
     assert.ok(receipt.includes(`quest:hearth-entry/gh:60 → hoarder · 10 (hearth:hoard, hoard-house) · author accepted by --accept-author hearth:hoard: corrected in ${correction}`));
