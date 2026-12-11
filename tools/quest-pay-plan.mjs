@@ -107,7 +107,7 @@ import { importTownTool, townToolArgv } from "../src/town-tool.mjs"; // POS-994:
 import { houseKeysOf } from "../src/household-deriver.mjs"; // POS-1398: the one alias mechanism (formerly, accounts), never a second parser
 
 import { townDate } from "./bug-stage-plan.mjs";
-import { verifyArgv, lockedArgv, scheduled } from "./post-award-plan.mjs";
+import { verifyArgv, lockedArgv, scheduled, ON_THE_BOX } from "./post-award-plan.mjs";
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const MAIL_LEDGER_REL = join("WHITE_PAGES", "mail-ledger.md");
@@ -305,8 +305,9 @@ export function planDigest(rows) {
   return `sha256:${createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 16)}`;
 }
 
+// the command on the box's road (POS-1497, post-award-plan.mjs § ON_THE_BOX): the env is root's, the run meepo's
 export const renderApplyHint = (digest, { town, quest, discussion, date, keyPath, rejected }) =>
-  `digest: ${digest}\napply exactly this plan with:\n  node tools/quest-pay-plan.mjs --town ${town} --quest ${quest}${discussion ? ` --discussion ${discussion}` : ""} --date ${date}${rejected.size ? ` --reject ${[...rejected].join(",")}` : ""} --apply --key ${keyPath} --expect ${digest}\n`;
+  `digest: ${digest}\napply exactly this plan with:\n  ${ON_THE_BOX(`node tools/quest-pay-plan.mjs --town ${town} --quest ${quest}${discussion ? ` --discussion ${discussion}` : ""} --date ${date}${rejected.size ? ` --reject ${[...rejected].join(",")}` : ""} --apply --key ${keyPath} --expect ${digest}`)}\n`;
 
 /** The plan, read back. PURE. Throws on a plan it cannot account for. */
 export function parseQuestPlan(text) {

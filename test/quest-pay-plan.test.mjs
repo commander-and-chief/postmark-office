@@ -340,6 +340,13 @@ test("hearth: the printed plan names each entry's folder and merging commit, rea
   const hint = renderApplyHint(planDigest(rows), { town: "/t", quest: HQ, discussion: null, date: "2026-11-14", keyPath: "/k", rejected: new Set(["hearth:default"]) });
   assert.match(hint, /--town \/t --quest hearth-entry --date 2026-11-14 --reject hearth:default --apply --key \/k --expect sha256:/);
   assert.doesNotMatch(hint, /--discussion/);
+  // POS-1497 · the line is the box's working road, whole. LAW (POS-1497): `sudo -n bash -c "set -a; . /etc/postmark-office.env;
+  // set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups node tools/quest-pay-plan.mjs …"`
+  const digest = planDigest(rows);
+  assert.equal(hint, `digest: ${digest}\napply exactly this plan with:\n  sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups ` +
+    `node tools/quest-pay-plan.mjs --town /t --quest hearth-entry --date 2026-11-14 --reject hearth:default --apply --key /k --expect ${digest}"\n`,
+    "POS-1497: the header prints the road that runs, with --expect <digest>");
+  assert.doesNotMatch(hint, /sudo -u meepo/, "and NOT the line meepo cannot run (the env is 0600 root)");
 });
 
 test("hearth: questOpen: closed while the town names no opening day, open from it, closed after until", () => {
