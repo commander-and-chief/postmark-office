@@ -156,9 +156,12 @@ take_snapshot() {
 }
 
 # The plan's own working clone, of exactly the commit the snapshot names (office code writes there; the sandbox never reads it).
+# COPIED, NEVER HARD-LINKED (POS-1529): the unit's PrivateTmp puts $SNAP on another mount than the town clone, where a hard link
+# dies ("Invalid cross-device link") and an explicit --local does not fall back. A copy also stands alone: nothing the town clone
+# does off the lock (a landing, a repack, a gc) can take an object from under the plan. Never --shared, which borrows its store.
 work_at() {
   case "$WORK" in "$SNAP"/?*) rm -rf -- "$WORK" ;; esac
-  git clone --local --no-checkout --quiet "$TOWN_CLONE" "$WORK" && git -C "$WORK" checkout --quiet -B main "$1"
+  git clone --local --no-hardlinks --no-checkout --quiet "$TOWN_CLONE" "$WORK" && git -C "$WORK" checkout --quiet -B main "$1"
 }
 
 # The whole-ledger check, IN THE KEYLESS SANDBOX, on the snapshot with the plan's ledger laid over it; owed-tolerant after a
