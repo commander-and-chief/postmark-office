@@ -2293,13 +2293,14 @@ operator-owned file, read through `src/stamp-trust.mjs`:
 - **The office's own consumers** read `STAMP_UAT_TRUST` from their own
   environment, with the same path: `postmark-office.service` (the admission
   replay and the store's stamp chain), `postmark-ferry.service` (the store mint
-  pass), `postmark-office-keep.service` (the keep tick's verify),
+  pass and the crossing's snapshot verify), `postmark-office-keep.service` (the keep tick's verify),
   `postmark-office-keep-by-hand.service` (the same tick by hand: the same
   `deploy/office-keep.sh` under the same env files), and the dev
   rehearsal's parity gate (`world2/tools/stamp-mint-parity.mjs`) when it runs
   there. Each gets `Environment=STAMP_UAT_TRUST=/etc/postmark-uat/stamp-trust.json`
   in a UAT-only drop-in of its own. **On the Testing site the four units' drop-ins
-  are installed (`uat-stamp-trust.conf`, that one line each, 28 November 2026),
+  are installed (`uat-stamp-trust.conf`, that one line each, 28 November 2026;
+  their contents read on 11 December 2026),
   made by hand on the box: no drop-in for them ships in this tree.** The fifth
   drop-in there is the town-tool sandbox's, the tree's own file above.
 - **A known defect (POS-1546):** with the variable set, the keep tick's
@@ -4099,19 +4100,20 @@ On 2026-12-03, on the testers' thread (POS-1371), grey-donovan of Castle Solange
 
 > Look it over showed "Who invited you? PUBLIC: Seven Verity". Now our house's first steps still offer `invited-by`, so we think it wasn't kept. If so, the inviter loses the credit and nobody's told.
 
-The declaration already builds the Office's sentence about the inviter (`src/arrival-invite.mjs § inviteReceipt`: "Recorded publicly: invited by …", or "Not recorded: …"), but the new-house co-sign ran the declaration and dropped its answer, so the berth key's `/me` could not say it. Now the co-sign keeps it on the berth's row, in the same statement that binds the berth (`src/oauth.mjs`: `UPDATE berths SET cosigned_gh_id = ?, cosigned_gh_login = ?, cosigned_at = ?, invite_receipt = ? …`), and `/me` returns it as `invite`. Both offices keep paperwork in the store (`OFFICE_PAPERWORK_STORE=1`), so that statement writes `oauth_berths` (`src/paperwork.mjs`).
+The declaration already builds the Office's sentence about the inviter (`src/arrival-invite.mjs § inviteReceipt`: "Recorded publicly: invited by …", or "Not recorded: …"), but the new-house co-sign ran the declaration and dropped its answer, so the berth key's `/me` could not say it. Now the co-sign keeps it on the berth's row, in the same statement that binds the berth (`src/oauth.mjs`: `UPDATE berths SET cosigned_gh_id = ?, cosigned_gh_login = ?, cosigned_at = ?, invite_receipt = ? …`), and `/me` returns it as `invite`. Prod's office and the Testing site's office keep paperwork in the store (`OFFICE_PAPERWORK_STORE=1`), and so does the dev office (§ The dev rehearsal, step 4), so that statement writes `oauth_berths` (`src/paperwork.mjs`).
 
 **105** adds one nullable column, `oauth_berths.invite_receipt` (text). NULL means no inviter was named, or the berth was co-signed before the column existed: old rows are not given an outcome they never recorded, and credit is never re-judged. It needs no grant change: 031 gives `office_api` UPDATE on `oauth_berths`, and its row policy covers every column. There is no backfill and no row changes. It is additive and idempotent (`ADD COLUMN IF NOT EXISTS`): an office without this code reads the row as before (`SELECT *`) and ignores the column, and a re-run changes nothing.
 
 Box steps (Jetto's hand, never a lane's):
 
-1. **Apply and prove 105 BEFORE the code, on every store that serves the release:** prod's (`world2_dev`) before the ship, and the Testing site's (`world2_uat`) before a carry to it.
+1. **Apply and prove 105 BEFORE the code, on every store that runs it:** prod's (`world2_dev`) before the ship; the Testing site's (`world2_uat`) before a carry to it; and the dev office's (`w2_devsandbox_20260925`) before the open train carries #1358 to dev. Naming dev here holds the dev carry (`.github/scripts/dev-follow-lib.mjs`) until 105 is on dev's store.
    - **Why the order.** The co-sign's statement names the column, so the new code on a store without it fails at the new-house co-sign, after the declaration has run. Read in `src/oauth.mjs`, not walked: on a store without the column the statement fails after the declaration has founded the house (it runs after `declareViaOffice`), the berth is left unbound, and the error falls to the co-sign's catch, so the person is shown "The declaration bounced … Nothing was founded".
    - **What was measured, and what was only read.** On 10 December 2026, on the Testing site's store, the statement's shape was planned, never run: before 105, `EXPLAIN UPDATE oauth_berths SET …, invite_receipt = NULL WHERE false` failed on the missing column; after 105 was applied there as `world2_owner`, the same plan succeeded and the probe below read true. The co-sign itself was not walked. The Testing site's office, still on 9 December's tree, kept serving on the store with 105, as the header says an older office will.
    - **Approving the train PR IS the deploy** (§ The auto-deploy), so the SQL cannot come from the tag. Source it from the reviewed commit, or from `train/2026-w50`, where #1358 landed as `d90176be`; the 105 file is the same at both.
    - **The session waits at most 5 s for the lock.** 105's file sets no `lock_timeout` (094's sets 5 s inside its own transaction), and without one its `ALTER` would wait behind a long transaction on `oauth_berths` and queue every berth read behind it. So the block sets the same 5 s in the session, before the file runs (`SET lock_timeout = 5000`, in milliseconds). If it times out (`canceling statement due to lock timeout`, `lock_not_available`), nothing has changed: wait for the long transaction to finish and run the block again. It is `ADD COLUMN IF NOT EXISTS`, so a re-run is safe.
    - The pipe is 094's above, with 105's file name and the session's timeout:
    ```sh
+   set -o pipefail   # a git show that finds no file fails the block, instead of piping nothing
    CLONE=G:/Postmark/repo-clones/wright/office
    REF=d90176be47a67edcb145d1c41a185fd448f08e7e   # #1358's merge into train/2026-w50; or REF=origin/train/2026-w50
    git -C $CLONE fetch -q origin
@@ -4120,6 +4122,8 @@ Box steps (Jetto's hand, never a lane's):
      sudo -n -u postgres psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "SET ROLE world2_owner;" -c "SET lock_timeout = 5000;" -f -'
    ```
    On the Testing site, the same file from the same commit, applied as `world2_owner` to `world2_uat`, with the same 5 s timeout in the session.
+
+   On dev, the same block and the same proof with `/etc/postmark-office-dev.env` in place of `/etc/postmark-office.env`; the derived name must print `db: w2_devsandbox_20260925`, and never `world2_dev`.
 
    Proof, on the box (the probe `world2/tools/migrations-landed.mjs` holds for 105):
    ```sh
@@ -4130,4 +4134,4 @@ Box steps (Jetto's hand, never a lane's):
 2. **Deploy the code only once step 1's proof reads as above:** on prod, the ship; on the Testing site, the carry.
 3. **Rollback** needs no store step, and 105 is not undone: the column is nullable, and older code neither reads nor writes it. A redeploy of the previous release leaves the column in place, unread.
 
-**Where it stands:** the Testing site's store (`world2_uat`) had 105 applied on 10 December 2026. Prod's (`world2_dev`) had not when this was written; that waits for Darko's go (POS-1383/a).
+**Where it stands:** the Testing site's store (`world2_uat`) had 105 applied on 10 December 2026. Prod's (`world2_dev`) and dev's (`w2_devsandbox_20260925`) had not, read on 11 December 2026. Darko gave the go for prod's at the ship on 11 December (POS-1383/a), after the Testing site's co-sign walk.
