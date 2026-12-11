@@ -61,6 +61,7 @@ test("1 · every suite file gets a town lock of its own from fileTownLock, and n
   for (const l of locks) {
     assert.equal(dirname(l), dir, `${l} lives in the shard's own lock folder`);
     assert.notEqual(l, CHECKOUT_LOCK, "no file runs on the checkout's town.lock");
+    assert.match(basename(l), /\.town\.lock$/, "it is still named as a town lock (letter-amend.test.mjs reads the held lock's name)");
   }
   // the same file asks again (its one flaky retry): the same lock; a Windows-separated path names the same file
   assert.equal(fileTownLock(dir, "test/wld74-reader-boundary.test.mjs"), fileTownLock(dir, "test/wld74-reader-boundary.test.mjs"));

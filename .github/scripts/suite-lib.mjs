@@ -45,11 +45,12 @@ export function listTestFiles(root) {
  * 42 s at a time) made a write wait out flock -w 30 and come back "the office
  * pen is busy". So the shard names one lock per file, in `dir` (the shard's own
  * temp folder), keyed by the file's repo path: two files never share one, and
- * none is the checkout's. The office's own lock is untouched: this names only
- * what a suite file runs on.
+ * none is the checkout's. Each still ends in town.lock, as every town lock's
+ * name does (letter-amend.test.mjs reads the held lock's name). The office's own
+ * lock is untouched: this names only what a suite file runs on.
  */
 export function fileTownLock(dir, file) {
-  return join(dir, `${String(file).replaceAll("\\", "/").replaceAll("/", "__")}.lock`);
+  return join(dir, `${String(file).replaceAll("\\", "/").replaceAll("/", "__")}.town.lock`);
 }
 
 const median = (xs) => {
