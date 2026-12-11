@@ -216,7 +216,7 @@ test("the plan ends with its digest and the one command that applies it; --apply
     const at = lines.indexOf(`digest: ${digest}`);
     // until 2026-12-10 the line was the bare `node tools/…` command; POS-1497 prints it on the box's road
     assert.deepEqual(lines.slice(at + 1, at + 3), ["apply exactly this plan with:",
-      `  sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups node tools/post-award-plan.mjs --town ${town.repo} --date ${DATE} --apply --key ${town.keyFile} --expect ${digest}"`]);
+      `  sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=/home/meepo node tools/post-award-plan.mjs --town ${town.repo} --date ${DATE} --apply --key ${town.keyFile} --expect ${digest}"`]);
     const before = ledgerOf(town.repo);
     const head = git(town.repo, "rev-parse", "HEAD");
     const nothingWritten = async () => {
@@ -493,8 +493,10 @@ test("the digest is over the exact lines in order: another amount, another order
 // POS-1497: the printed apply line is the road that runs on the box. LAW (POS-1497, the road used for POS-985 and
 // dry-run on 2026-12-10): `sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec
 // setpriv --reuid=meepo --regid=meepo --init-groups node tools/quest-pay-plan.mjs …"`. The old line,
-// `sudo -u meepo sh -c '. /etc/postmark-office.env …'`, could not run: the env file is 0600 root.
-const BOX_ROAD = (command) => `sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups ${command}"`;
+// `sudo -u meepo sh -c '. /etc/postmark-office.env …'`, could not run: the env file is 0600 root. And `env HOME=/home/meepo`
+// before the command (Wright, measured on the box on #1424): setpriv leaves HOME as /root, so meepo's own git config and
+// credential helper were missing ("unable to access '/root/.config/git/ignore'"; `git config --global --list` exit 128).
+const BOX_ROAD = (command) => `sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=/home/meepo ${command}"`;
 
 test("POS-1497 · the apply line the plan prints is the box's working road, whole, carrying --expect <digest>", () => {
   const hint = renderApplyHint("sha256:0123456789abcdef", { town: "/srv/postmark-office/town-clone", date: DATE, keyPath: "/srv/postmark-office/stamp-key.pem" });
@@ -502,6 +504,7 @@ test("POS-1497 · the apply line the plan prints is the box's working road, whol
     BOX_ROAD(`node tools/post-award-plan.mjs --town /srv/postmark-office/town-clone --date ${DATE} --apply --key /srv/postmark-office/stamp-key.pem --expect sha256:0123456789abcdef`) + "\n",
     "POS-1497: the header prints the road that runs, with --expect <digest>");
   assert.doesNotMatch(hint, /sudo -u meepo/, "and NOT the line meepo cannot run (the env is 0600 root)");
+  assert.match(hint, /--init-groups env HOME=\/home\/meepo node tools\//, "and meepo's own HOME, not root's, for the command setpriv runs");
 });
 
 test("a run is scheduled when the tick's marker or systemd's unit id is set, and by hand otherwise", () => {
