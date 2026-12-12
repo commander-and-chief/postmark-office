@@ -1382,6 +1382,22 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  28345 -> 30742 (+2397) · slim  25906 -> 28303 (+2397) · the file 54409 -> 59207 B,
   //   sha256 b13e5fcb52a3f33f21a616674d6ba86b1c168b20c3fefb34a93ceb37679bc579
   //
+  // ⚠ AND RE-CAPTURED A TWENTY-SIXTH TIME, 2026-12-12 (lane POS-1401, the same pin move carried onto train/2026-w53), at the same
+  // pins, because week 53's code judges one stance differently from week 50's, where the twenty-fifth was taken. The diff, leaf by
+  // leaf against that golden BEFORE replacing it: 2 leaves, `full.stances.stances_awaiting` and `slim.stances.stances_awaiting`,
+  // 134 -> 133; the other 26 segments and every other stances leaf are byte-identical (the stakes included: WLD-252's judgement is
+  // on week 53, restored by POS-1518). The one stance gone is landfall/low-tide-a-bird-folds-and-the-beach-hands-it-back, a spark,
+  // no longer awaiting `wright` because a spark is no longer stance ground: src/town-stance.mjs § awaitingOf, "A spark is never
+  // ground either" (a2927c51, the bug-post fix carried to main as #1389; the World's law, tools/mark-kind.mjs: "A SPARK HAS A PLACE
+  // AND IS NOT GROUND", WLD-173; CORE-70). A lawful judgment gained, not one lost. Its flip, measured: with that one line removed on
+  // week 53 the capture is byte-identical to the twenty-fifth golden, and restored it is this one. Captured once with
+  // tools/capture-doorstep-golden.mjs, unchanged at GOLDEN_NOW_MS, exit 0, on a CI-shaped world clone (HEAD and origin/main at
+  // 9ae5cf39, settlement tags to S214, none newer, sparse per test/clone-sparse.json); a control capture of #1335's head (week 50's
+  // code) on the same clone gave the twenty-fifth golden byte for byte.
+  //
+  //   full  30742 -> 30742 (0) · slim  28303 -> 28303 (0) · the file 59207 -> 59207 B,
+  //   sha256 2edb435368f47830a2aa0b72e0a855c797ae18afc7dee369d2159b94706da26f
+  //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:
   assert.equal(JSON.stringify(now).includes('"card"'), false,
