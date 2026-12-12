@@ -1267,7 +1267,7 @@ function aboardOrRoad(handle, departures) {
 const WORLD_FRAME = "the-town/let-there-be-light";
 const VESSEL_NAME = "the Post Office";
 const PLACE_NEAR_M = 200;
-const _places = new Map(); // rounded point -> words (cleared whenever the world rebuilds)
+const _places = new Map(); // the point -> words (cleared whenever the world rebuilds; POS-1559: the actual point, not a cell)
 let _placesEpoch = 0;      // ...or whenever the store snapshot behind it is replaced
 
 const SMALL_WORDS = new Set(["the", "of", "at", "on", "by", "and", "a", "an", "in", "to"]);
@@ -1462,7 +1462,10 @@ export async function placeWords({ x, y, aboard = false, moving = false, handle 
 
 async function placeWordsBoth({ x, y } = {}) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-  const cacheKey = `${Math.round(x / 10)},${Math.round(y / 10)}`;
+  // POS-1559: keyed on the ACTUAL point. It was a ten-metre cell (round(x/10), round(y/10)), so two points in one cell shared one
+  // entry and the second was told the first's place, beside body rows (placeMarksAt) that resolve the actual point. The bound
+  // below, the store-epoch clear and shadow mode's read-through are unchanged.
+  const cacheKey = `${x},${y}`;
   // In serve mode `world()` never runs, so the rebuild that normally clears this
   // cache never happens — and a cache HIT returns before the harness that would
   // otherwise notice a rehydration, so a hot cell would repeat a retired
