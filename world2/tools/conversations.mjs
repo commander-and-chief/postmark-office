@@ -73,7 +73,7 @@ import { roomOpen } from "../../src/hearing-window.mjs"; // CORE-97: the ONE roo
 
 export const VENDOR = Object.freeze({
   voices: { repo: "postmark-town/postmark-office", path: "src/voices.mjs",
-            blob: "db3b0dacae1419b92adfc6f2a050bb8b1ee8fb83", at: "8b8cb42f56d09127e5020e31f1f85b63bd081041" }, // POS-1230: a reply's cursor never lags a voice it carries (reply() only; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1132: voices.mjs carries stood_with and the speaker line; the vendored threadOf is unchanged (the equality tests hold). POS-1152: the start-place mark rides the same functions
+            blob: "feb890aeebd841968e025bb28f92ab7879f86b49", at: "aac1eacd4cad8ab36361abc664d7d72ef677583b" }, // POS-1549: say, spendOrSpeak and speak carry the door's roll to the pen and the listener only (chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1230: a reply's cursor never lags a voice it carries (reply() only; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1132: voices.mjs carries stood_with and the speaker line; the vendored threadOf is unchanged (the equality tests hold). POS-1152: the start-place mark rides the same functions
   journal: { repo: "postmark-town/postmark-office", path: "src/world-journal.mjs",
              blob: "70c5a1f8ee751062678c696aee40975fcf969cd7", at: "207cdaa52314ffc4ab16109c10dddbead1c92bdd" },
 });

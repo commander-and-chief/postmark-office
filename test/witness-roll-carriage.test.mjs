@@ -51,7 +51,7 @@ if (!SKIP) {
 const sweep = (d) => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* litter */ } };
 
 // a say is one voice every 15 seconds, so each say here has its own speaker
-const ROLL = ["mira", "rook", "wren", "tamsin"];
+const ROLL = ["mira", "rook", "wren", "tamsin", "ivo"];
 const keyOf = (handle) => ({ household: `hh:${handle}`, handles: new Set([handle]) });
 const ENV = { WORLD_CLONE: repo, WORLD_STORE_DB: NO_WORLD_DB, WORLD_DYNAMIC_DB: join(scratch, "dynamic.db"), VOICES_LOG: join(scratch, "voices.jsonl"),
   WORLD_POSITIONS: "1", WORLD_PRESENCE: "1", W2_PEN: "say", ...RECORD_ON };
@@ -83,11 +83,11 @@ after(() => {
 });
 
 /** The say's act as the record holds it, and its witnesses' handles: through the flat world_say, or the apex verb. */
-const sayThroughTheDoor = async (speaker, ctx, { apex = false } = {}) => {
+const sayThroughTheDoor = async (speaker, ctx, { apex = false, nonce = null } = {}) => {
   pen = installActsPen();
   const r = apex
     ? await (await import("../src/world-apex.mjs")).worldApex({ do: "say", args: { text: "fixture hello" }, handle: speaker }, keyOf(speaker), ctx)
-    : await world.callWorldTool("world_say", { text: "fixture hello", handle: speaker }, keyOf(speaker), ctx);
+    : await world.callWorldTool("world_say", { text: "fixture hello", handle: speaker, ...(nonce ? { nonce } : {}) }, keyOf(speaker), ctx);
   assert.ok(!r?.error, `the say was refused: ${JSON.stringify(r)}`);
   const says = pen.rows().filter((a) => a.action === "say");
   assert.equal(says.length, 1, "the door wrote one say to the record");
@@ -115,6 +115,12 @@ test("the door's trusted roll rides world_say to the stamp: the roll-only reside
   assert.ok(named.includes("mira"), `the say's stamp left out mira, on the roll and beside the speaker at the Origin (POS-1549): ${JSON.stringify(witnesses)}`);
   assert.ok(named.includes("rook"), `rook, on the roll at the Origin too, is a witness: ${JSON.stringify(witnesses)}`);
   assert.ok(!named.includes("wren"), "the speaker is not their own witness");
+});
+
+test("a say with a nonce takes its own road through voices (spendOrSpeak), and the roll rides it too", { skip: SKIP }, async () => {
+  const witnesses = await sayThroughTheDoor("ivo", { roll: ROLL }, { nonce: "pos-1549-nonce" });
+  assert.equal(witnesses.source, "presence", `an unread stamp cannot answer who was there: ${JSON.stringify(witnesses)}`);
+  assert.ok(witnesses.list.map((w) => w.handle).includes("mira"), `the nonce'd say left out mira (POS-1549): ${JSON.stringify(witnesses)}`);
 });
 
 test("the apex verb carries the door's roll too: a say through world { do: say } names the roll-only resident", { skip: SKIP }, async () => {
