@@ -4420,10 +4420,14 @@ export async function witnessStampAt(handle, here, known = null, { roll = null }
     // POS-1561: a writer handed no roll (a creature's call or act, a mark, a stance, a holding, a walk, a landing, an
     // encounter, the arrival tick, the flee sweep, the keep's event sparks, a maintenance tool) reads the store's roll as
     // this process last loaded it (town-index-store.mjs § storeRollHandles), the same producer the doors' townRoll reads.
-    // Not loaded is null, which reads as an empty roll, exactly as the doors take it: never a household registry, never a
-    // faked town. A separate process loads it before its write (event-sparks-pass.mjs, town-signpost-amend.mjs).
+    // A separate process loads it before its write (event-sparks-pass.mjs, town-signpost-amend.mjs). A carried roll wins,
+    // and a loaded one (an empty one too, and the last good load a refused refresh keeps) is the roll.
+    // NOT LOADED IS NOT AN EMPTY TOWN (POS-1561 FIX): with no carried roll and none loaded, the roll's residents are not
+    // known, so the stamp says `source: "unread"` with the reason, as it does when presence is off, and keeps the actor's
+    // own `at`. It never publishes a presence list that silently leaves them out, nor reads a household registry instead.
     const rollNow = roll ?? (await import("./town-index-store.mjs")).storeRollHandles();
-    const seen = await presentNear(here, { exclude: [handle], hide: await hearersHiddenFrom(await roomOfNow(handle)), repo: WORLD_CLONE, world: w, roll: rollNow ?? [], ...(await keptPresence()) });
+    if (rollNow == null) return { at, witnesses: pinWitnesses({ unread: "town-roll-not-loaded" }) };
+    const seen = await presentNear(here, { exclude: [handle], hide: await hearersHiddenFrom(await roomOfNow(handle)), repo: WORLD_CLONE, world: w, roll: rollNow, ...(await keptPresence()) });
     const witnesses = seen == null ? pinWitnesses({ unread: "presence-off" })
       : seen.unavailable ? pinWitnesses({ unread: seen.unavailable })
       : pinWitnesses({ residents: seen.residents ?? [], centreOf, chainAt: groundAt }); // a witness is pinned to ground too, never a thing (W4)

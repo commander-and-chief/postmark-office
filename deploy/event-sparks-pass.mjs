@@ -131,8 +131,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const arrival = verifiedHead == null ? null : arrivalOf(verifiedHead);
   // POS-1561: a completion's spark is a stamped mark (event-sparks.mjs § planSparkLeave), and its witnesses read the town roll
   // this process holds (world.mjs § witnessStampAt). This pass is its own process, so it loads that roll here, before any
-  // write transaction, through the same producer the office's poll uses. A store that refuses leaves it unloaded, which the
-  // stamp reads as an empty roll, as the office does before its first load: the completion goes on, and nothing is invented.
+  // write transaction, through the same producer the office's poll uses. A store that refuses leaves it unloaded, and the
+  // stamp then says its witnesses are unread, with the reason: the completion goes on, and no empty town is invented.
   await (await import("../src/town-index-store.mjs")).refreshStoreRoll({ env }).catch(() => {});
   let refused = 0;
   let waited = 0;

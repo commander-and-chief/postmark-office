@@ -133,6 +133,23 @@ test("a carried roll still wins over the producer: a door's trusted roll is the 
   assert.ok(named.includes("finn"), "the ground half needs no roll");
 });
 
+test("a carried roll that is genuinely empty is a roll: a presence stamp, the ground half in it and no roll-only resident", { skip: SKIP }, async () => {
+  const { witnesses } = await world.witnessStampAt("rook", { ...ORIGIN }, null, { roll: [] });
+  const named = handlesOf(witnesses);
+  assert.ok(!named.includes("mira"), JSON.stringify(witnesses));
+  assert.ok(named.includes("finn"), "the ground half needs no roll");
+});
+
+test("a refresh the store refuses keeps the last good load, and the stamp still reads it", { skip: SKIP }, async () => {
+  const keep = process.env.WORLD2_PG_URL;
+  try {
+    process.env.WORLD2_PG_URL = "postgres://office_api:x@127.0.0.1:9/none";
+    const after = await store.refreshStoreRoll();
+    assert.ok(Array.isArray(after) && after.includes("mira"), `a refused refresh dropped the load it had: ${JSON.stringify(after)}`);
+  } finally { process.env.WORLD2_PG_URL = keep; }
+  bothWitness((await world.witnessStampAt("rook", { ...ORIGIN })).witnesses, "witnessStampAt after a refused refresh");
+});
+
 test("witnessStamp, the standpoint form (marks, spark plans, stance, holding, units, kinds, creature acts, encounters): the same two witnesses", { skip: SKIP }, async () => {
   const { at, witnesses } = await world.witnessStamp("rook");
   assert.notEqual(at.unplaced, true, `rook on the roll stands at the Origin: ${JSON.stringify(at)}`);
@@ -187,5 +204,22 @@ test("the signpost tool, its own process, loads the store's roll first; a store 
   const loaded = rollHeldBy(tool, STORE_ENV);
   assert.ok(Array.isArray(loaded.roll) && loaded.roll.includes("mira"), `the tool's process held no roll with mira: ${JSON.stringify(loaded.roll)}\n${loaded.out}`);
   const refused = rollHeldBy(tool, { WORLD2_PG: "1", WORLD2_PG_URL: "postgres://office_api:x@127.0.0.1:9/none" });
-  assert.equal(refused.roll, null, "a refused load is no roll at all: the stamp reads it as the office does before its first load");
+  assert.equal(refused.roll, null, "a refused first load is no roll at all, never an empty one");
+});
+
+test("A FIRST LOAD THE STORE REFUSES, in a fresh process: the stamp is unread with the reason and keeps the actor's place, never a presence stamp that reads as complete", { skip: SKIP }, () => {
+  const probe = `
+    const store = await import(${JSON.stringify(join(OFFICE, "src", "town-index-store.mjs"))});
+    const world = await import(${JSON.stringify(join(OFFICE, "src", "world.mjs"))});
+    const loaded = await store.refreshStoreRoll();
+    const stamp = await world.witnessStampAt("rook", { x: 0, y: 0 });
+    process.stdout.write(JSON.stringify({ loaded, stamp }));`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", probe], { cwd: OFFICE, encoding: "utf8", timeout: 60_000,
+    env: { ...process.env, ...ENV, WORLD2_PG: "1", WORLD2_PG_URL: "postgres://office_api:x@127.0.0.1:9/none" } });
+  assert.equal(r.status, 0, r.stderr);
+  const { loaded, stamp } = JSON.parse(r.stdout.slice(r.stdout.indexOf("{")));
+  assert.equal(loaded, null, "the first load was refused");
+  assert.deepEqual(stamp.witnesses, { source: "unread", reason: "town-roll-not-loaded", list: [] },
+    `an unloaded roll published a presence stamp that leaves the roll's residents out: ${JSON.stringify(stamp)}`);
+  assert.ok(stamp.at && stamp.at.unplaced !== true && stamp.at.anchor != null, `the act lost its own place: ${JSON.stringify(stamp.at)}`);
 });
