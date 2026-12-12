@@ -1281,7 +1281,7 @@ export function createVoices({
     // The in-flight entry now covers the RECORD's lookup as well as the speech:
     // the lookup is awaited, and a second call carrying the same nonce must not
     // walk past the first while it is asking.
-    const p = spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo, doorExtra });
+    const p = spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo, doorExtra, roll });
     nonceInFlight.set(slot, p);
     try { return await p; } finally { nonceInFlight.delete(slot); }
   }
@@ -1295,7 +1295,7 @@ export function createVoices({
   // honoured into the same conversation, not forever. A lookup that cannot be
   // answered (no store, no column yet, a store that tripped) is a miss, and the
   // say speaks: the same answer an office with no record has always given.
-  async function spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo = null, doorExtra = null }) {
+  async function spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo = null, doorExtra = null, roll = null }) {
     const t = now();
     let spentAt = spentNonces.get(`${handle} ${key}`);
     if (spentAt != null && t - spentAt > closeMs) spentAt = null;
