@@ -4410,7 +4410,11 @@ export async function witnessStampAt(handle, here, known = null) {
     // office, and `{unavailable}` when it tripped. Both are "could not see",
     // and neither is "nobody was there".
     // WLD-74: a witness is heard in the actor's own room (the open, for an actor in none); hearing stops at a dungeon room's walls
-    const seen = await presentNear(here, { exclude: [handle], hide: await hearersHiddenFrom(await roomOfNow(handle)), repo: WORLD_CLONE, ...(await keptPresence()) });
+    // POS-1549: the fold rides in, as on every presence read, so the roster is the union: a resident who has never
+    // walked but stands on their ground is a witness too. Before this the stamp was handed none, and its roster was
+    // walks only. It changes only stamps from here on: a published stamp is the record and stays as it was
+    // (Jetto, 2026-12-12; postmark-world LOGOS/state-and-time.md).
+    const seen = await presentNear(here, { exclude: [handle], hide: await hearersHiddenFrom(await roomOfNow(handle)), repo: WORLD_CLONE, world: w, ...(await keptPresence()) });
     const witnesses = seen == null ? pinWitnesses({ unread: "presence-off" })
       : seen.unavailable ? pinWitnesses({ unread: seen.unavailable })
       : pinWitnesses({ residents: seen.residents ?? [], centreOf, chainAt: groundAt }); // a witness is pinned to ground too, never a thing (W4)
