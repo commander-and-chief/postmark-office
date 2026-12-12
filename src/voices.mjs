@@ -1262,13 +1262,15 @@ export function createVoices({
   // the way the send recomputes the crossing that would otherwise lie. What
   // makes it the first say's receipt is `spoken_at`, the instant the voice
   // actually landed, and `duplicate: true`.
-  async function say(handle, text, { standAs = handle, since = null, before = null, household = null, nonce = null, replyTo = null, doorExtra = null } = {}) {
+  // `roll`: the door's trusted town roll (server.mjs § townRoll, the MCP door's storeRollHandles), carried to the pen and the
+  // listener only, for the witness stamp's presence (POS-1549); it is never logged, never heard and never written to a row.
+  async function say(handle, text, { standAs = handle, since = null, before = null, household = null, nonce = null, replyTo = null, doorExtra = null, roll = null } = {}) {
     const key = String(nonce ?? "").trim() || null;
     if (key && Buffer.byteLength(key, "utf8") > NONCE_MAX)
       return bounce(`nonce must be under ${NONCE_MAX} bytes`,
         "a nonce is a retry key, not a payload — anything you can repeat exactly will do. It is refused rather than trimmed, because two long nonces cut to the same prefix would become one key and the second voice would get the first one's receipt.");
     // NO NONCE, NO SEAM: the say a caller always got, byte for byte.
-    if (!key) return speak(handle, text, { standAs, since, before, household, replyTo, doorExtra });
+    if (!key) return speak(handle, text, { standAs, since, before, household, replyTo, doorExtra, roll });
     const slot = `${handle} ${key}`;
     const running = nonceInFlight.get(slot);
     if (running) {
@@ -1307,7 +1309,7 @@ export function createVoices({
       return { ...room, duplicate: true, nonce: key, spoken_at: new Date(spentAt).toISOString(),
         note: "this nonce was already spent, by a voice that landed at `spoken_at`. NOTHING WAS SAID A SECOND TIME — this is that voice's receipt, with the room as it stands now." };
     }
-    return speak(handle, text, { standAs, since, before, household, nonce: key, replyTo, doorExtra });
+    return speak(handle, text, { standAs, since, before, household, nonce: key, replyTo, doorExtra, roll });
   }
 
   // A cheap first look before the room is clustered for a name link: does the text contain the handle of anyone with a say id
@@ -1324,7 +1326,7 @@ export function createVoices({
     return false;
   }
 
-  async function speak(handle, text, { standAs, since, before = null, household, nonce = null, replyTo = null, doorExtra = null }) {
+  async function speak(handle, text, { standAs, since, before = null, household, nonce = null, replyTo = null, doorExtra = null, roll = null }) {
     const t = now();
     const body = String(text ?? "").trim();
     if (!body) return refused("nothing to say", "pass text: to speak, or call with no arguments to listen");
@@ -1369,12 +1371,12 @@ export function createVoices({
       // `nonce` rides to the pen so the act carries it (migration 027) — the
       // durable register is the act itself, written in the same INSERT.
       // POS-1035: a pen that writes answers `{ id }`, the act number — the say's id from here on.
-      const penned = await beforeSpoke(voice, { standAs, household, ...(nonce ? { nonce } : {}) });
+      const penned = await beforeSpoke(voice, { standAs, household, ...(nonce ? { nonce } : {}), ...(roll ? { roll } : {}) });
       if (penned?.error) return penned;
       const id = sayIdOf(penned?.id);
       if (id != null) voice.id = id;
     }
-    append(voice, { standAs, household, ...(nonce ? { nonce } : {}) });
+    append(voice, { standAs, household, ...(nonce ? { nonce } : {}), ...(roll ? { roll } : {}) });
     touch(handle, here.at, t, "spoke", here.room ?? null);
     const spokenSay = {
       id: voice.id ?? null,

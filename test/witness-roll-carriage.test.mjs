@@ -1,0 +1,102 @@
+// witness-roll-carriage.test.mjs — the town roll reaches a say's witness stamp (POS-1549).
+//
+// The ordinary roster is a union of three (src/positions.mjs § positionRoster):
+// residents with a walk on record, households holding ground, and the town
+// roll, whose residents have neither and stand at the Origin (§ everyonePlaced,
+// #2900). Jetto's ruling on POS-1549 (12 December 2026): "Future witness stamps
+// use the same placed-presence inputs as ordinary presence, and
+// already-published stamps stay as they are." The parcel half is
+// test/presence-union.test.mjs; this file is the roll's, through the real
+// carriage: the door's trusted roll (the MCP door's `ctx.roll`) into
+// `world_say`, through `voices.say` and the flipped pen to the stamp, and the
+// act read back from the record. Nothing on the roster is mocked; only the
+// record is the in-memory pen.
+//
+//   node --test test/witness-roll-carriage.test.mjs
+
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
+import { copyFileSync, existsSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+import { fixtureWorldCloneWithEngine, fixtureWorldDb, mainShaOf, scratchDir } from "./dynamic-fixture.mjs";
+import { NO_WORLD_DB } from "./helpers/world-rows.mjs";
+import { installActsPen, uninstallActsPen, RECORD_ON } from "./acts-pen-stub.mjs";
+import { ORIGIN } from "../src/groundless.mjs";
+
+// THE ENGINE'S OWN PLACEMENT. The fixture's miniature engine (dynamic-fixture.mjs § WHERE_IS_MJS) places a
+// resident by walk or ground and nowhere else: it has no default for the groundless, so a roll-only resident is
+// never placed there. The real engine places them (where-is.mjs § porchOf, the Origin since 2026-10-21), and a test
+// must not fake the other repo's verb. So the real `where-is.mjs` and its import closure are laid over the fixture
+// world from the declared world clone (test/clone-pins.json), and the test skips by name where there is none.
+const OFFICE = join(dirname(fileURLToPath(import.meta.url)), "..");
+const DECLARED = process.env.WORLD_CLONE_SOURCE ?? join(OFFICE, "world-clone");
+const ENGINE = ["where-is.mjs", "mark-kind.mjs", "class-properties.mjs", "claim-instant.mjs", "walk.mjs", "geometry.mjs", "walker-roster.mjs"];
+const SKIP = ENGINE.every((f) => existsSync(join(DECLARED, "tools", f))) ? false : `no declared world clone with the engine's where-is at ${DECLARED}`;
+
+const scratch = scratchDir("witness-roll");
+// One world, no walks and no ground: the speakers and mira are all on the roll only, so all stand at the Origin.
+const FRAME = "the-town/let-there-be-light";
+const MARKS = [{ id: FRAME, by: "the-town", kind: "sited", tier: "constitution", at: { x: 0, y: 0 }, extent: { w: 100000, h: 100000 }, body: "let there be light" }];
+const repo = fixtureWorldCloneWithEngine({ label: "witness-roll", marks: MARKS, parcels: [], departures: [] });
+if (!SKIP) {
+  for (const f of ENGINE) copyFileSync(join(DECLARED, "tools", f), join(repo, "tools", f));
+  const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  git("add", "-A");
+  git("-c", "user.name=f", "-c", "user.email=f@t.invalid", "commit", "-q", "-m", "the engine's where-is, from the declared clone");
+}
+const sweep = (d) => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* litter */ } };
+
+// a say is one voice every 15 seconds, so each say here has its own speaker
+const ROLL = ["mira", "rook", "wren"];
+const keyOf = (handle) => ({ household: `hh:${handle}`, handles: new Set([handle]) });
+const ENV = { WORLD_CLONE: repo, WORLD_STORE_DB: NO_WORLD_DB, WORLD_DYNAMIC_DB: join(scratch, "dynamic.db"), VOICES_LOG: join(scratch, "voices.jsonl"),
+  WORLD_POSITIONS: "1", WORLD_PRESENCE: "1", W2_PEN: "say", ...RECORD_ON };
+const saved = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]));
+
+let world, pen;
+before(async () => {
+  Object.assign(process.env, ENV);
+  fixtureWorldDb(join(scratch, "world.db"), { sha: mainShaOf(repo), departures: [] });
+  world = await import("../src/world.mjs");
+});
+after(() => {
+  uninstallActsPen();
+  for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  sweep(scratch); sweep(repo);
+});
+
+/** The say's act as the record holds it, and its witnesses' handles. */
+const sayThroughTheDoor = async (speaker, ctx) => {
+  pen = installActsPen();
+  const r = await world.callWorldTool("world_say", { text: "fixture hello", handle: speaker }, keyOf(speaker), ctx);
+  assert.ok(!r?.error, `the say was refused: ${JSON.stringify(r)}`);
+  const says = pen.rows().filter((a) => a.action === "say");
+  assert.equal(says.length, 1, "the door wrote one say to the record");
+  const { witnesses } = says[0]; // the act's own column, as insertAct writes it
+  return typeof witnesses === "string" ? JSON.parse(witnesses) : witnesses;
+};
+
+test("the ordinary presence control: a resident on the roll only stands at the Origin, and present names them", { skip: SKIP }, async () => {
+  const here = await world.worldPresent({ x: String(ORIGIN.x), y: String(ORIGIN.y) }, { roll: ROLL });
+  const mira = (here.residents ?? []).find((r) => r.handle === "mira");
+  assert.ok(mira, `present at the Origin, handed the roll, did not name mira: ${JSON.stringify(here.residents)}`);
+  assert.deepEqual(mira.at, ORIGIN, "the groundless default is the Origin, not the quay (#2900)");
+});
+
+test("a say handed no roll reads an empty roll, as before: mira is no witness (the control that the roll is the cause)", { skip: SKIP }, async () => {
+  const witnesses = await sayThroughTheDoor("rook", {});
+  assert.equal(witnesses.source, "presence", `an unread stamp cannot answer who was there: ${JSON.stringify(witnesses)}`);
+  assert.ok(!witnesses.list.map((w) => w.handle).includes("mira"));
+});
+
+test("the door's trusted roll rides world_say to the stamp: the roll-only resident at the Origin is a witness, the speaker is not", { skip: SKIP }, async () => {
+  const witnesses = await sayThroughTheDoor("wren", { roll: ROLL });
+  assert.equal(witnesses.source, "presence", `an unread stamp cannot answer who was there: ${JSON.stringify(witnesses)}`);
+  const named = witnesses.list.map((w) => w.handle);
+  assert.ok(named.includes("mira"), `the say's stamp left out mira, on the roll and beside the speaker at the Origin (POS-1549): ${JSON.stringify(witnesses)}`);
+  assert.ok(named.includes("rook"), `rook, on the roll at the Origin too, is a witness: ${JSON.stringify(witnesses)}`);
+  assert.ok(!named.includes("wren"), "the speaker is not their own witness");
+});
