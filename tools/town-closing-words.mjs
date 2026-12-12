@@ -18,8 +18,9 @@
 // it: the issue follows the post, never the merge.
 //
 // WHAT IT READS.
-//   · the PR's body (GitHub acts on a body's keywords when the PR merges into
-//     the default branch);
+//   · the PR's title (a merge commit carries it to main, in its message) and
+//     its body (GitHub acts on a body's keywords when the PR merges into the
+//     default branch); both are judged for every PR, the weekly ship's included;
 //   · the message of every commit the PR would bring that the default branch
 //     does not already hold (`git log <base>..<head> --not <main>`). A commit
 //     already on main has already acted, or never will, so a take-main PR is
@@ -39,8 +40,8 @@
 // postmark-site and postmark-world, byte for byte; a change to it is made in all three.
 //
 //   node tools/town-closing-words.mjs --base-sha <sha> --head-sha <sha> --base <ref> --head <ref> [--main-ref origin/main]
-//     The PR body comes from the environment, PR_BODY, as the workflow passes it
-//     (an env value is never run as shell, whatever the body says).
+//     The PR title and body come from the environment, PR_TITLE and PR_BODY, as
+//     the workflow passes them (an env value is never run as shell, whatever it says).
 // Exit 0 = nothing aimed at a town issue · 1 = refused, naming each place and the
 // word to use · 2 = cannot run (usage, or git could not answer). Every non-zero
 // exit fails the step: a check that cannot read is never a pass.
@@ -75,8 +76,11 @@ export const isShip = (head, base) => /^train\/./.test(strip(head)) && strip(bas
  * The verdict over a PR's body and its commits ([{ sha, message }]).
  * Returns { ok, found: [{ where, word, issue, said }] }.
  */
-export function judge({ body = "", commits = [], head = "", base = "" }) {
-  const found = townClosings(body).map((f) => ({ where: "the PR body", ...f }));
+export function judge({ title = "", body = "", commits = [], head = "", base = "" }) {
+  const found = [
+    ...townClosings(title).map((f) => ({ where: "the PR title", ...f })),
+    ...townClosings(body).map((f) => ({ where: "the PR body", ...f })),
+  ];
   if (!isShip(head, base)) {
     for (const c of commits) {
       for (const f of townClosings(c.message)) found.push({ where: `commit ${String(c.sha).slice(0, 10)}`, ...f });
@@ -99,7 +103,7 @@ export function refusal(found) {
     "(town 4442 closed two seconds after Office #1316 merged, eleven hours before that fix was live).",
     "With Refs, the release machinery says on the issue when the fix goes live, and whoever records",
     "shipped closes it. An issue in this repository (Fixes #12) and a Linear id (closes POS-1412) are fine.",
-    "In the PR body: edit it, and this check runs again. In a commit message: reword the commit and push",
+    "In the PR title or body: edit it, and this check runs again. In a commit message: reword the commit and push",
     "the branch again, or open the PR from a fresh branch.",
   );
   return lines.join("\n");
@@ -122,7 +126,7 @@ function argOf(name) {
 export function run() {
   const baseSha = argOf("base-sha"), headSha = argOf("head-sha"), head = argOf("head"), base = argOf("base");
   if (!baseSha || !headSha || head == null || base == null) {
-    console.error("usage: node tools/town-closing-words.mjs --base-sha <sha> --head-sha <sha> --base <ref> --head <ref> [--main-ref origin/main]   (the PR body in PR_BODY)");
+    console.error("usage: node tools/town-closing-words.mjs --base-sha <sha> --head-sha <sha> --base <ref> --head <ref> [--main-ref origin/main]   (the PR title in PR_TITLE, its body in PR_BODY)");
     return 2;
   }
   const ship = isShip(head, base);
@@ -131,9 +135,9 @@ export function run() {
     try { commits = commitsToJudge({ baseSha, headSha, mainRef: argOf("main-ref") ?? "origin/main" }); }
     catch (err) { console.error(`town-closing-words: git could not list the PR's commits (${String(err.message).split("\n")[0]}); a check that cannot read is never a pass`); return 2; }
   }
-  const v = judge({ body: process.env.PR_BODY ?? "", commits, head, base });
+  const v = judge({ title: process.env.PR_TITLE ?? "", body: process.env.PR_BODY ?? "", commits, head, base });
   if (!v.ok) { console.error(refusal(v.found)); return 1; }
-  console.log(`town-closing-words: no closing word aimed at a town issue in the PR body${ship ? " (the weekly ship: its commits were judged on their own PRs)" : ` or its ${commits.length} commit(s) not yet on main`}`);
+  console.log(`town-closing-words: no closing word aimed at a town issue in the PR title, the body${ship ? " (the weekly ship: its commits were judged on their own PRs)" : ` or its ${commits.length} commit(s) not yet on main`}`);
   return 0;
 }
 

@@ -34,6 +34,14 @@ test("town 4442's own body is refused, and the refusal names Refs as the word to
   assert.match(words, /^ {2}Refs postmark-town\/postmark#4442$/m, "the refusal hands the exact line to write");
 });
 
+test("the title is judged too: a merge commit carries it to main; the weekly ship's title as well", () => {
+  // The review of 2026-12-12: "Judge pull_request.title too: a merge commit carries the title to main."
+  const v = judge({ title: "POS-1384: Fixes postmark-town/postmark#4442", body: "closes POS-1384", base: "main", head: "hotfix/pos-1384-x" });
+  assert.deepEqual(v.found.map((f) => [f.where, f.issue]), [["the PR title", 4442]]);
+  assert.equal(judge({ title: "Ship w50 (resolves postmark-town/postmark#13)", base: "main", head: "train/2026-w50" }).ok, false, "the ship's own title is judged");
+  assert.equal(judge({ title: "POS-1384: the fix (Refs postmark-town/postmark#4442)", base: "main", head: "hotfix/x" }).ok, true);
+});
+
 test("Refs passes; so do an issue in this repository, another repository's issue and a Linear id", () => {
   const body = [
     "closes POS-1412",
@@ -77,6 +85,7 @@ test("the PR checks run it: a step of ship-guard.yml, on body edits too, with th
   const step = wf.slice(wf.indexOf("- name: No closing word aimed at a town issue"));
   assert.ok(step.length > 40, "the step is in the workflow");
   assert.match(step, /PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}/);
+  assert.match(step, /PR_TITLE: \$\{\{ github\.event\.pull_request\.title \}\}/);
   assert.match(step, /node tools\/town-closing-words\.mjs --base-sha "\$BASE_SHA" --head-sha "\$HEAD_SHA" --base "\$BASE" --head "\$HEAD_REF" --main-ref origin\/main/);
   assert.doesNotMatch(step.split("run: |")[1] ?? "", /github\.event/, "the script never inlines the event: the body only arrives as an env value");
 });
@@ -114,16 +123,19 @@ test("only the commits main does not already hold are judged: a take-main is not
   assert.ok(old);
 });
 
-test("the CLI: exit 1 with the refusal on a closing word in the body, 0 with Refs, 2 when git cannot answer or usage is short", (t) => {
+test("the CLI: exit 1 with the refusal on a closing word in the body or the title, 0 with Refs, 2 when git cannot answer or usage is short", (t) => {
   const { dir, git, commit } = repo(t);
   const base = commit("base");
   git("update-ref", "refs/remotes/origin/main", base);
   git("checkout", "-q", "-b", "hotfix/pos-3");
   const head = commit("POS-3: the fix");
-  const cli = (body, extra = []) => spawnSync(process.execPath, [TOOL, "--base-sha", base, "--head-sha", head, "--base", "main", "--head", "hotfix/pos-3", ...extra], { cwd: dir, encoding: "utf8", env: { ...process.env, PR_BODY: body } });
+  const cli = (body, extra = [], title = "POS-3: the fix") => spawnSync(process.execPath, [TOOL, "--base-sha", base, "--head-sha", head, "--base", "main", "--head", "hotfix/pos-3", ...extra], { cwd: dir, encoding: "utf8", env: { ...process.env, PR_BODY: body, PR_TITLE: title } });
   let r = cli("closes POS-3\n\nfixes postmark-town/postmark#4442");
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /REFUSED: a closing word is aimed at a town issue[\s\S]*the PR body: "fixes postmark-town\/postmark#4442"[\s\S]*Refs postmark-town\/postmark#4442/);
+  r = cli("closes POS-3", [], "POS-3: Closes postmark-town/postmark#4442");
+  assert.equal(r.status, 1, "the title is read from PR_TITLE");
+  assert.match(r.stderr, /the PR title: "Closes postmark-town\/postmark#4442"/);
   r = cli("closes POS-3\n\nRefs postmark-town/postmark#4442");
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /or its 1 commit\(s\) not yet on main/);
