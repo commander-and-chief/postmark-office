@@ -30,9 +30,11 @@ export const SCRATCH_DB = /^(?:t\d+_\d+_)?shadow_[0-9a-f]{24}$/;
  * The process plumbing a child may keep from the runner's own environment. Nothing else crosses. TOWN_PINS_DIR is the
  * suite's (test/helpers/town-pins-env.mjs: pins written for the suite's town clone); nothing on the box sets it, and
  * src/town-tool.mjs refuses a pins root inside the clone it checks, so it can choose which pinned copy the town's code is
- * held to and nothing more. It names no database and carries no credential.
+ * held to and nothing more. It names no database and carries no credential. WORLD_PINS_DIR is the same for the World
+ * (POS-1078: test/helpers/world-pins-env.mjs, src/world-tool.mjs, which refuses a pins root inside the World folder it
+ * checks); nothing on the box sets it either.
  */
-export const PASSED = Object.freeze(["PATH", "LANG", "LC_ALL", "TZ", "SystemRoot", "TOWN_PINS_DIR"]);
+export const PASSED = Object.freeze(["PATH", "LANG", "LC_ALL", "TZ", "SystemRoot", "TOWN_PINS_DIR", "WORLD_PINS_DIR"]);
 
 /**
  * A role's connection string on the scratch server. `scratch` is `{ host, port, database, password }`: a socket
@@ -67,6 +69,9 @@ export function childEnv(scratch, { from = process.env, home, tmp } = {}) {
     ...(scratch.password == null ? {} : { PGPASSWORD: scratch.password }),
     // the store crossing is the one the box runs (settlement-auto.sh's own variable)
     SETTLEMENT_SOURCE: "store",
+    // NO TOWN RETURN IS EVER WRITTEN (POS-1542): the town's writer pays only when SETTLEMENT_DRY is absent from the environment
+    // at all (src/town-return.mjs § townReturnWrite), so a child that were ever asked with --town-returns still pays nobody
+    SETTLEMENT_DRY: "1",
     // git has no credential, no prompt, no config but the repository's own: nothing a push could authenticate with
     GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/bin/false", SSH_ASKPASS: "/bin/false", GIT_SSH_COMMAND: "/bin/false",
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
