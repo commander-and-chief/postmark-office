@@ -1398,6 +1398,15 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  30742 -> 30742 (0) · slim  28303 -> 28303 (0) · the file 59207 -> 59207 B,
   //   sha256 2edb435368f47830a2aa0b72e0a855c797ae18afc7dee369d2159b94706da26f
   //
+  // ⚠ AND RE-CAPTURED A TWENTY-SEVENTH TIME, 2026-12-12 (lane POS-1401), where week 53 took Office #1418 (POS-732, every read
+  // pages), which had changed this golden at the old pins and met this one as a whole-file conflict. Captured once on the merged
+  // code, on the same CI-shaped clone as the twenty-sixth, and diffed leaf by leaf both ways before resolving: from the twenty-sixth
+  // golden it moves exactly the 4 leaves #1418 moved at the old pins (`bulletin.offset` 0 and `bulletin.limit` 3, added, on both
+  // skins), with the same values, and nothing else; so the merge is the two changes side by side, with no interaction.
+  //
+  //   full  30742 -> 30763 (+21) · slim  28303 -> 28324 (+21) · the file 59207 -> 59249 B,
+  //   sha256 fab85a539b75e6d40a12056faf4b843e20c15d166a386d4b7f1e6730dbd3d296
+  //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:
   assert.equal(JSON.stringify(now).includes('"card"'), false,
