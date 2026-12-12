@@ -57,9 +57,17 @@
 // tags. A merge-commit subject (`Merge pull request #N from …`) or a squash
 // subject (`… (#N)`) proposes N, and N counts only when GitHub says that PR is
 // merged AND its merge commit is one of the range's commits — a subject alone
-// proves nothing. A PR whose head is this repository's own `main`, `train/*`,
-// `release/*` or `settlement/*` is skipped: it is a ship or a take-main, and
-// the work it carries is said under its own PRs, which are in the range too.
+// proves nothing. A CARRIER from this repository is skipped: a ship, a
+// take-main or a train copy, whose work is said under the PR that made it (a
+// train copy's hotfix was said at its own hotfix tag). Carriers' head names are
+// made by hand and vary (`take-main/office-w48-3dbf98ac`, `takes-main-w47.21`,
+// `jetto/w49-takes-main-w48.6`, `pos-1086/train-copy-1110`, `main`), so a PR
+// is a carrier when its head is `main`, `train/*`, `release/*`, `settlement/*`,
+// `take-main/*` or `train-copy/*`, or its head name says takes-main / takes-wNN /
+// train-copy, or its title says "takes main", "takes wNN" or "train copy". Read
+// against the real w48 ship (release/2026-w47.23...release/2026-w48, 87 PRs),
+// this names the 25 carriers and none of the 62 fixes; with heads alone it
+// missed the three take-mains that name town issues (#1146, #1153, #1166).
 // A resident's fork PR from their own `main` is a real fix and is not skipped.
 //
 // ── IDEMPOTENT ──────────────────────────────────────────────────────────────
@@ -166,7 +174,16 @@ export const lineFor = ({ repo, tag, prRepo = repo, pr }) => `Live: ${bare(repo)
 
 export const FOOTER = "<sub>Said by the release machinery when that release went live (postmark-office `deploy/live-line.mjs`, POS-1412). It records no rung and closes nothing.</sub>";
 
-const CARRIER_HEAD = /^(main|train\/.+|release\/.+|settlement\/.+)$/;
+const CARRIER_HEAD = /^(main|train\/.+|release\/.+|settlement\/.+|take-main\/.+|train-copy\/.+)$/;
+const CARRIER_NAME = /(?:^|[/-])takes?-(?:main|w\d+)\b|train-cop(?:y|ies)/i;
+const CARRIER_TITLE = /\btakes (?:main|train\/|w\d+)\b|\btrain cop(?:y|ies)\b/i;
+
+/** A ship, a take-main or a train copy from this repository: its work is said under the PR that made it. */
+export function isCarrier(pr, repo) {
+  if (pr?.head?.repo?.full_name !== repo) return false;
+  const head = pr.head?.ref ?? "";
+  return CARRIER_HEAD.test(head) || CARRIER_NAME.test(head) || CARRIER_TITLE.test(pr.title ?? "");
+}
 
 /** A refusal of the arguments (exit 2), apart from a read or a post that failed (exit 1). */
 export class UsageError extends Error {}
@@ -259,8 +276,8 @@ export async function liveLine({
     for (const n of proposed) {
       const pr = await must(`repos/${r}/pulls/${n}`);
       if (!pr.merged_at || !shas.has(pr.merge_commit_sha)) continue;
-      if (pr.head?.repo?.full_name === r && CARRIER_HEAD.test(pr.head?.ref ?? "")) {
-        log(`[live-line] ${r}#${n} is a ship or a take-main (head ${pr.head.ref}); its work is said under its own PRs`);
+      if (isCarrier(pr, r)) {
+        log(`[live-line] ${r}#${n} is a carrier (head ${pr.head.ref}: "${pr.title}"); its work is said under the PR that made it`);
         continue;
       }
       const messages = (await all(`repos/${r}/pulls/${n}/commits`)).map((c) => c.commit?.message ?? "");

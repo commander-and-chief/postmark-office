@@ -17,6 +17,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { readFileSync as readText } from "node:fs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,7 +25,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  liveLine, townRefs, proposedPr, tagOrder, lineFor, labelOf, FOOTER,
+  liveLine, townRefs, proposedPr, isCarrier, tagOrder, lineFor, labelOf, FOOTER,
   OFFICE_REPO, SITE_REPO, WORLD_REPO, TOWN_REPO, PINS_PATH,
 } from "../deploy/live-line.mjs";
 
@@ -42,12 +43,12 @@ const sha = () => (++shaN).toString(16).padStart(40, "0");
  * position in it, PRs keyed by number. compare(a...b) answers the commits after a
  * up to b, as GitHub's merge-base compare does on a line.
  */
-function repoModel() {
+function repoModel(name = OFFICE_REPO) {
   const m = { commits: [], tags: {}, pulls: {}, contents: {} };
   m.commit = (message) => { const c = { sha: sha(), commit: { message } }; m.commits.push(c); return c; };
   m.tag = (name) => { m.tags[name] = m.commits.length - 1; };
-  /** A merged PR: its own commits, then its merge commit on the line. */
-  m.merge = (n, { title = `PR ${n}`, body = "", head = `pos-${n}`, headRepo, messages = [`work for ${n}`], files = ["src/x.mjs"], squash = false } = {}) => {
+  /** A merged PR: its own commits, then its merge commit on the line. Its head is in the repo itself, as ours are. */
+  m.merge = (n, { title = `PR ${n}`, body = "", head = `pos-${n}`, headRepo = name, messages = [`work for ${n}`], files = ["src/x.mjs"], squash = false } = {}) => {
     const own = messages.map((msg) => m.commit(msg));
     const mc = squash ? m.commit(`${title} (#${n})`) : m.commit(`Merge pull request #${n} from postmark-town/${head}`);
     m.pulls[n] = { number: n, title, body, merged_at: "2026-12-12T00:00:00Z", merge_commit_sha: mc.sha, head: { ref: head, repo: { full_name: headRepo } }, own, files };
@@ -149,9 +150,12 @@ test("a train-merged fix gets its line when the release containing the train mer
   office.merge(1401, { head: "hotfix/pos-1497", body: "closes POS-1497" }); office.tag("release/2026-w48.37");
   // into the train: never closes anything at its merge
   office.merge(1420, { head: "pos-1388-fix", body: "closes POS-1388\n\nRefs postmark-town/postmark#5001" });
-  // the take-main and the ship carry it, and quote it; their heads are this repo's main and train
-  office.merge(1430, { head: "main", headRepo: OFFICE_REPO, title: "train/2026-w50 takes main", body: "Refs postmark-town/postmark#5001" });
-  office.merge(1440, { head: "train/2026-w50", headRepo: OFFICE_REPO, body: "the week: Refs postmark-town/postmark#5001" });
+  // the carriers quote it, with real carriers' heads and titles: a take-main (#1436's shape), a train
+  // copy (#1145's), a take-main on a hand-named head (#1226's) and the ship (#1174's)
+  office.merge(1436, { head: "take-main/office-w50-main-5c4fa536", title: "train/2026-w50 takes main at 5c4fa536 (release/2026-w48.36)", body: "Refs postmark-town/postmark#5001" });
+  office.merge(1437, { head: "train-copy/pos-1388-w50", title: "POS-1388 (train copy): the fix", body: "Refs postmark-town/postmark#5001" });
+  office.merge(1438, { head: "jetto/w50-takes-main-w48.37", title: "train/2026-w50 takes main: w48.37", body: "Refs postmark-town/postmark#5001" });
+  office.merge(1440, { head: "train/2026-w50", title: "Ship w50: train/2026-w50 into main", body: "the week: Refs postmark-town/postmark#5001" });
   office.tag("release/2026-w50");
   const issues = { 5001: issue() };
   const gh = fakeGithub({ repos: { [OFFICE_REPO]: office }, issues });
@@ -164,7 +168,47 @@ test("a train-merged fix gets its line when the release containing the train mer
   assert.equal(posts.length, 1);
   assert.deepEqual(posts[0].body.body.split("\n").filter((l) => l.startsWith("Live:")),
     ["Live: postmark-office release/2026-w50 contains https://github.com/postmark-town/postmark-office/pull/1420"],
-    "only the fix's own PR is said: the take-main (#1430) and the ship (#1440) carry it and are not");
+    "only the fix's own PR is said: the take-mains, the train copy and the ship carry it and are not");
+});
+
+test("the real w48 ship's range: its three take-mains name town issues, and nothing is posted", async () => {
+  // From the reviewer's dry read of the w48 ship: before carriers were read by name and title, it posted
+  // "w48 contains #1166" on town 4459 and "w48 contains #1146" on 4577, both carriers
+  // (heads take-main/office-w48-3dbf98ac and take-main/w47.20). The fixture is that range as GitHub
+  // answered it: all 87 confirmed PRs, with their real heads, titles and named town issues.
+  const real = JSON.parse(readText(new URL("./fixtures/live-line-w48-range.json", import.meta.url), "utf8"));
+  assert.equal(real.prs.length, 87, "the whole range, not a sample");
+  assert.deepEqual(real.prs.filter((p) => p.refs.length).map((p) => [p.n, p.head, p.refs]), [
+    [1146, "take-main/w47.20", [4577]],
+    [1153, "take-main/w48-1ab1ac4f", [4577]],
+    [1166, "take-main/office-w48-3dbf98ac", [4459]],
+  ], "the fixture still holds the case it was taken for");
+  const office = repoModel();
+  office.commit("w47.23"); office.tag(real.from);
+  for (const p of real.prs) {
+    office.merge(p.n, { head: p.head, headRepo: p.head_repo, title: p.title, body: p.refs.map((r) => `Refs postmark-town/postmark#${r}`).join("\n") });
+  }
+  office.tag(real.to);
+  const issues = { 4459: issue(), 4577: issue() };
+  const gh = fakeGithub({ repos: { [OFFICE_REPO]: office }, issues });
+  await run(gh, { repo: OFFICE_REPO, from: real.from, to: real.to });
+  assert.equal(gh.posts().length, 0, "the carriers post nothing");
+  // and the rule names exactly the carriers among the 87: every take-main, train copy and the ship, no fix
+  const carriers = real.prs.filter((p) => isCarrier({ head: { ref: p.head, repo: { full_name: p.head_repo } }, title: p.title }, OFFICE_REPO)).map((p) => p.n);
+  assert.equal(carriers.length, 25);
+  for (const p of real.prs) {
+    const said = /takes main|train cop(y|ies)|^Ship w48/i.test(p.title);
+    assert.equal(carriers.includes(p.n), said, `#${p.n} (${p.head}: ${p.title}) is ${said ? "" : "not "}a carrier by its own title`);
+  }
+});
+
+test("a carrier is ours: a fork's PR from a branch named like one is still a fix", () => {
+  assert.equal(isCarrier({ head: { ref: "take-main/x", repo: { full_name: OFFICE_REPO } }, title: "t" }, OFFICE_REPO), true);
+  assert.equal(isCarrier({ head: { ref: "take-main/x", repo: { full_name: "a-resident/postmark-office" } }, title: "t" }, OFFICE_REPO), false);
+  assert.equal(isCarrier({ head: { ref: "pos-1143-sited-take", repo: { full_name: OFFICE_REPO } }, title: "POS-1143: the take executor refuses a classless sited piece" }, OFFICE_REPO), false, "a word like take in a fix's name is not a carrier");
+  // a hand-named take-main whose title forgets the words (#1219's head, a shorter title) is still read by its head
+  assert.equal(isCarrier({ head: { ref: "jetto/w49-takes-main-w48.6", repo: { full_name: OFFICE_REPO } }, title: "STAR-237's hotfix (w48.6) into week 49" }, OFFICE_REPO), true);
+  assert.equal(isCarrier({ head: { ref: "pos-1086/train-copy-1110", repo: { full_name: OFFICE_REPO } }, title: "#1110 for the week" }, OFFICE_REPO), true);
 });
 
 test("a re-run posts nothing, and a line already said by anyone is not said again", async () => {
@@ -195,7 +239,7 @@ test("a re-run posts nothing, and a line already said by anyone is not said agai
 
 test("a PR naming no town issue posts nothing (and reads no town issue)", async () => {
   // LAW: the brief's fourth case; a bare mention, a same-named sibling repo or a Linear id is not a town bug
-  const site = repoModel();
+  const site = repoModel(SITE_REPO);
   site.commit("base"); site.tag("release/2026-w49");
   site.merge(600, { body: "closes POS-1526\n\nSee postmark-town/postmark#7001 for the talk. Fixes #12. Closes postmark-town/postmark-office#1316. prefixes postmark-town/postmark#7002" });
   site.tag("release/2026-w49.1");
@@ -258,7 +302,7 @@ test("a rollback or a redeploy of the same tag says nothing", async () => {
 
 test("World: a fix is said at its settlement as S<n>; one in office-pinned World code waits for the office release that pins it", async () => {
   // LAW (the brief): "World: the settlement tag; Office-pinned World code rides the Office release" (POS-1078: "Pin it, and the World waits")
-  const world = repoModel();
+  const world = repoModel(WORLD_REPO);
   world.commit("S170's crossing"); world.tag("settlement/S170");
   const pinFrom = world.commits.at(-1).sha;
   world.merge(480, { squash: true, title: "WLD-300: a law fix", body: "Refs postmark-town/postmark#9301", files: ["LOGOS/x.md"] });
@@ -290,7 +334,7 @@ test("World: a fix is said at its settlement as S<n>; one in office-pinned World
 });
 
 test("World: no PINS.json on the office's main means nothing is held back", async () => {
-  const world = repoModel();
+  const world = repoModel(WORLD_REPO);
   world.commit("x"); world.tag("settlement/S10");
   world.merge(5, { squash: true, title: "fix", body: "Refs postmark-town/postmark#9401", files: ["tools/consent.mjs"] });
   world.tag("settlement/S11");
