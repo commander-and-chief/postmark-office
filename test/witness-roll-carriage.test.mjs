@@ -102,7 +102,10 @@ test("the ordinary presence control: a resident on the roll only stands at the O
   assert.deepEqual(mira.at, ORIGIN, "the groundless default is the Origin, not the quay (#2900)");
 });
 
-test("a say handed no roll reads an empty roll, as before: mira is no witness (the control that the roll is the cause)", { skip: SKIP }, async () => {
+// POS-1561: a say handed no roll reads the store's roll as this process holds it (world.mjs § witnessStampAt). This file
+// never loads it, so that is null, read as an empty roll, as the office reads it before its first load; the loaded producer
+// is test/witness-writers.test.mjs.
+test("a say handed no roll, in a process whose store roll is not loaded, reads an empty roll: mira is no witness (the control that the roll is the cause)", { skip: SKIP }, async () => {
   const witnesses = await sayThroughTheDoor("rook", {});
   assert.equal(witnesses.source, "presence", `an unread stamp cannot answer who was there: ${JSON.stringify(witnesses)}`);
   assert.ok(!witnesses.list.map((w) => w.handle).includes("mira"));
