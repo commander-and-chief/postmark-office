@@ -3357,6 +3357,9 @@ export const __actLookReadForTest = actLookRead;
 
 async function apexDo(args, key, ctx = {}) {
   const action = String(args.do ?? "").trim();
+  // POS-1549: the door's trusted town roll, named here because the act's own context below (`const ctx`, the arena's)
+  // shadows the door's; it rides that context to the handler, and the say's witness stamp reads it
+  const doorRoll = ctx.roll ?? null;
 
   // ── the actor seam ────────────────────────────────────────────────────────
   // Resolved BEFORE the standpoint is computed, because who is acting decides
@@ -3721,6 +3724,7 @@ async function apexDo(args, key, ctx = {}) {
         db: store.db, spineIds, handle: standingHandle(args, key),
         household: houseOf(standingHandle(args, key)),
         crossing: currentCrossing(), witnessStamp, nowMs: Date.now(),
+        roll: doorRoll, // POS-1549: see apexDo's head
       };
       // ── THE HAND, NOT A FLAG (2026-08-27) ─────────────────────────────────
       //

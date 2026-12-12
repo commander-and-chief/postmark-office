@@ -22,7 +22,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { fixtureWorldCloneWithEngine, fixtureWorldDb, mainShaOf, scratchDir } from "./dynamic-fixture.mjs";
-import { NO_WORLD_DB } from "./helpers/world-rows.mjs";
+import { NO_WORLD_DB, publishWorld } from "./helpers/world-rows.mjs";
+import { DatabaseSync } from "node:sqlite";
 import { installActsPen, uninstallActsPen, RECORD_ON } from "./acts-pen-stub.mjs";
 import { ORIGIN } from "../src/groundless.mjs";
 
@@ -50,7 +51,7 @@ if (!SKIP) {
 const sweep = (d) => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* litter */ } };
 
 // a say is one voice every 15 seconds, so each say here has its own speaker
-const ROLL = ["mira", "rook", "wren"];
+const ROLL = ["mira", "rook", "wren", "tamsin"];
 const keyOf = (handle) => ({ household: `hh:${handle}`, handles: new Set([handle]) });
 const ENV = { WORLD_CLONE: repo, WORLD_STORE_DB: NO_WORLD_DB, WORLD_DYNAMIC_DB: join(scratch, "dynamic.db"), VOICES_LOG: join(scratch, "voices.jsonl"),
   WORLD_POSITIONS: "1", WORLD_PRESENCE: "1", W2_PEN: "say", ...RECORD_ON };
@@ -59,7 +60,20 @@ const saved = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]
 let world, pen;
 before(async () => {
   Object.assign(process.env, ENV);
-  fixtureWorldDb(join(scratch, "world.db"), { sha: mainShaOf(repo), departures: [] });
+  const dbPath = join(scratch, "world.db");
+  fixtureWorldDb(dbPath, { sha: mainShaOf(repo), departures: [] });
+  // THE APEX'S SAY IS AFFORDED WORLD-WIDE, as on main: the store's sound class made ambient (world-apex.test.mjs's
+  // own sound mark), so a say at the Origin reaches the apex's dispatch rather than bouncing as afforded nowhere.
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.prepare("INSERT OR REPLACE INTO nodes VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+      "the-town/sound", "mark", "sited", "constitution", "the-town", -930, -780, 50, 40,
+      JSON.stringify({ slug: "sound", body: "A voice carries sixty metres and is heard for five minutes.",
+        path: "WORLD/marks/let-there-be-light/the-town-centre/the-keeping-works/sound/mark.md",
+        class: "sound", class_version: 1, extends: "emission", ambient: true, dials: { radius_m: 60, hearing_ttl_min: 5, flood_cap: 20 },
+        implements: [], actions: [{ action: "say", residue: "the-town/sound" }] }));
+  } finally { db.close(); }
+  publishWorld(dbPath);
   world = await import("../src/world.mjs");
 });
 after(() => {
@@ -68,10 +82,12 @@ after(() => {
   sweep(scratch); sweep(repo);
 });
 
-/** The say's act as the record holds it, and its witnesses' handles. */
-const sayThroughTheDoor = async (speaker, ctx) => {
+/** The say's act as the record holds it, and its witnesses' handles: through the flat world_say, or the apex verb. */
+const sayThroughTheDoor = async (speaker, ctx, { apex = false } = {}) => {
   pen = installActsPen();
-  const r = await world.callWorldTool("world_say", { text: "fixture hello", handle: speaker }, keyOf(speaker), ctx);
+  const r = apex
+    ? await (await import("../src/world-apex.mjs")).worldApex({ do: "say", args: { text: "fixture hello" }, handle: speaker }, keyOf(speaker), ctx)
+    : await world.callWorldTool("world_say", { text: "fixture hello", handle: speaker }, keyOf(speaker), ctx);
   assert.ok(!r?.error, `the say was refused: ${JSON.stringify(r)}`);
   const says = pen.rows().filter((a) => a.action === "say");
   assert.equal(says.length, 1, "the door wrote one say to the record");
@@ -99,4 +115,13 @@ test("the door's trusted roll rides world_say to the stamp: the roll-only reside
   assert.ok(named.includes("mira"), `the say's stamp left out mira, on the roll and beside the speaker at the Origin (POS-1549): ${JSON.stringify(witnesses)}`);
   assert.ok(named.includes("rook"), `rook, on the roll at the Origin too, is a witness: ${JSON.stringify(witnesses)}`);
   assert.ok(!named.includes("wren"), "the speaker is not their own witness");
+});
+
+test("the apex verb carries the door's roll too: a say through world { do: say } names the roll-only resident", { skip: SKIP }, async () => {
+  process.env.WORLD_APEX = "1";
+  try {
+    const witnesses = await sayThroughTheDoor("tamsin", { roll: ROLL }, { apex: true });
+    assert.equal(witnesses.source, "presence", `an unread stamp cannot answer who was there: ${JSON.stringify(witnesses)}`);
+    assert.ok(witnesses.list.map((w) => w.handle).includes("mira"), `the apex's say left out mira (POS-1549): ${JSON.stringify(witnesses)}`);
+  } finally { delete process.env.WORLD_APEX; }
 });
