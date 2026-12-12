@@ -111,14 +111,23 @@ test("site-refresh: a live line that fails never fails the publish (and never tr
   assert.match(r.stdout, /it did not finish for postmark-town\/postmark-site release\/2026-w50[\s\S]*\nEND/);
 });
 
-test("site-refresh: build_once calls it after the swap, for the site's tag and the World's settlement, from the replaced release's stamp", () => {
+test("site-refresh: build_once calls it last, after the swap, the manifest move, the state write and the prune, from the replaced release's stamp read before the prune", () => {
   // A text pin (the weakest instrument, labelled so): build_once needs a whole site build to run, and the
   // behaviour of live_line itself is run above. This pins only where and with what it is called.
   const build = slice(REFRESH, /^build_once\(\) \{\n[\s\S]*?\n\}\n/m, "build_once() of site-refresh.sh");
-  const swap = build.indexOf('mv -Tf "$tmplink" "$link"');
-  const site = build.indexOf('live_line postmark-town/postmark-site "$was_code" "$TAG"');
-  const world = build.indexOf('live_line postmark-town/postmark-world "$was_world" "$world_ref"');
-  assert.ok(swap > 0 && site > swap && world > swap, "both calls come after the swap: what they say is already served");
+  const at = (s) => { const i = build.indexOf(s); assert.ok(i > 0, `build_once no longer holds: ${s}`); return i; };
+  const swap = at('mv -Tf "$tmplink" "$link"');
+  const stamp = at('was_world="$(node -e');
+  const manifest = at('mv -f "$NEW_MANIFEST"');
+  const state = at('> "$STATE"');
+  const prune = at('rm -rf "$old"');
+  const site = at('live_line postmark-town/postmark-site "$was_code" "$TAG"');
+  const world = at('live_line postmark-town/postmark-world "$was_world" "$world_ref"');
+  assert.ok(swap < stamp && stamp < prune, "the replaced release's stamp is read after the swap and before the prune can take it");
+  for (const [what, i] of [["the swap", swap], ["the manifest move", manifest], ["the state write", state], ["the prune", prune]]) {
+    assert.ok(site > i && world > i, `both calls come after ${what}: a TERM inside them leaves the pass's state whole`);
+  }
+  assert.match(build.slice(world), /^live_line postmark-town\/postmark-world "\$was_world" "\$world_ref"\n\}\n$/, "and nothing follows them");
   assert.match(build, /was_code="\$\(node -e '[^']*code_ref[^']*' "\$prev\/build\.json"/);
   assert.match(build, /was_world="\$\(node -e '[^']*world_ref[^']*' "\$prev\/build\.json"/);
   assert.match(read("deploy/site-refresh-selftest.sh"), /SITE_REFRESH_LIVE_LINE=0 \\\n\s+"\$@" bash "\$SCRIPT"/, "the selftest's sandbox uses real tag names, so it must never reach the live line");

@@ -877,14 +877,13 @@ build_once() {
   mv -Tf "$tmplink" "$link"
   PUBLISHED="$rel"
   say "published: $link -> $rel ($(du -sh "$rel" | cut -f1))"
-  # What the release this one replaced was serving, from its own stamp (POS-1412).
+  # What the release this one replaced was serving, from its own stamp (POS-1412), read now,
+  # before the prune below can take that release; said at the end of this pass.
   local was_code="" was_world=""
   if [ -n "$prev" ] && [ -f "$prev/build.json" ]; then
     was_code="$(node -e 'try{process.stdout.write(String(require(process.argv[1]).code_ref??""))}catch{}' "$prev/build.json" 2>/dev/null || true)"
     was_world="$(node -e 'try{process.stdout.write(String(require(process.argv[1]).world_ref??""))}catch{}' "$prev/build.json" 2>/dev/null || true)"
   fi
-  live_line postmark-town/postmark-site "$was_code" "$TAG"
-  live_line postmark-town/postmark-world "$was_world" "$world_ref"
   # the manifest the NEXT pass carries from: named for the release it describes, beside it, never inside it
   [ -f "$NEW_MANIFEST" ] && mv -f "$NEW_MANIFEST" "$MANIFESTS/$(basename "$rel").json"
 
@@ -905,6 +904,11 @@ build_once() {
     [ -e "$m" ] || continue
     [ -d "$RELEASES/$(basename "$m" .json)" ] || rm -f "$m"
   done
+
+  # THE LIVE LINE, LAST (POS-1412): after the manifest move, the state write and the prune, so a
+  # TERM inside its up-to-2×300 s leaves this pass's state whole; the line itself is idempotent.
+  live_line postmark-town/postmark-site "$was_code" "$TAG"
+  live_line postmark-town/postmark-world "$was_world" "$world_ref"
 }
 
 # ── build, then converge ────────────────────────────────────────────────────
