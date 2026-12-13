@@ -26,7 +26,7 @@
 // Every reader takes a client (anything with pg's `query`), so a caller runs it
 // inside `officeRead`'s READ ONLY transaction and a test runs it on its own.
 
-import { dayListSince } from "./date-filter.mjs";
+import { dayListSince, utcDayBound } from "./date-filter.mjs";
 import { wholeNumber } from "./whole-number.mjs";
 import { deepFreeze, sameScalars } from "./hoist.mjs"; // POS-1086: the doorstep's town-wide halves, kept once per input
 import { publicActSql } from "./hearth-public.mjs"; // POS-1027: which acts a public read may name
@@ -51,6 +51,7 @@ import { discoveryAsk, readCursor, textBoundOf, discoveryPage, discoveryTablesIn
   NOT_INSTALLED, NOT_BUILT, noResident, resetNote } from "./town-discovery.mjs"; // POS-497: discovery's bounds, cursor and words
 
 import { freshnessFor, composeHome, composeFoundedHome } from "./paper-fresh.mjs"; // the freshness ladder, as home below uses it
+import { holdByLimit, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
 
 /**
  * A SAY'S PARENT REFERENCE (POS-1035; the close block's POS-1024 row): the act number a say answers (`payload.reply_to`), selected
@@ -480,8 +481,10 @@ async function mailPageRows(q, handle, box, { since, until, limit, offset } = {}
   const where = [`${box === "outbox" ? "from_h" : "to_h"} = $1`];
   if (box !== "outbox") where.push("(box = 'inbox' OR box IS NULL)");
   const params = [handle];
-  if (since) { params.push(since); where.push(`date COLLATE "C" >= $${params.length}`); }
-  if (until) { params.push(until); where.push(`date COLLATE "C" <= $${params.length}`); }
+  // Ingest stores UTC ISO timestamps, with NULL for deliveries missing from history.
+  const filterDay = box === "outbox" ? "date" : "COALESCE(left(delivered_at, 10), date)";
+  if (since) { params.push(box === "outbox" ? since : utcDayBound(since)); where.push(`${filterDay} COLLATE "C" >= $${params.length}`); }
+  if (until) { params.push(box === "outbox" ? until : utcDayBound(until)); where.push(`${filterDay} COLLATE "C" <= $${params.length}`); }
   const clause = `WHERE ${where.join(" AND ")}`;
   const n = Math.min(Math.max(wholeNumber(limit) || MAIL_PAGE, 1), 200);
   const start = Math.max(wholeNumber(offset) || 0, 0);
@@ -1030,7 +1033,8 @@ export async function residentSegmentsFromRows(rows, handle, fresh, standing = n
   const { residentSegmentsOf } = await import("./house-bundle.mjs");
   return residentSegmentsOf({
     mail: mailListOf(handle, "inbox", mailPageOf(rows.mail)),
-    awaiting: mailAwaitingFrom(rows.awaiting, handle, { offset: 0, standing }),
+    // POS-732: held as household { read: "mail", view: "awaiting" } holds it, so the segment stays that read
+    awaiting: holdByLimit((limit) => mailAwaitingFrom(rows.awaiting, handle, { offset: 0, standing, limit }), PAGE_DEFAULT),
     stamps: stampsDetailOf(rows.stamps.row, { holoRows: rows.stamps.holoRows, keepingRows: rows.stamps.keepingRows }),
     window: windowOfRow(rows.window, handle, fresh, rows.asOf),
     pendingOutbox: rows.pendingOutbox,
@@ -1264,7 +1268,8 @@ export function doorstepFromRows(rows, handle, opts = {}) {
   const parts = {
     // POS-1240: "the latest arrivals" a doorstep shows are the PUBLIC residents (the Pen is not one; only the Pen: the twin's arrivals are every card, as they were)
     arrivals: rosterOf(rows.arrivals).filter((e) => e.handle !== PEN_HANDLE).map((e) => ({ handle: e.handle, joined: e.joined, is_office: e.is_office })),
-    awaiting: mailAwaitingFrom(rows.awaiting, handle, { offset, standing: opts.standing ?? null }),
+    // POS-732: held as household { read: "mail", view: "awaiting" } holds it, so the segment stays that read
+    awaiting: holdByLimit((limit) => mailAwaitingFrom(rows.awaiting, handle, { offset, standing: opts.standing ?? null, limit }), PAGE_DEFAULT),
     mail: mailListOf(handle, "inbox", mailPageOf(rows.mail)),
     stamps: stampsDetailOf(rows.stamps.row, { holoRows: rows.stamps.holoRows, keepingRows: rows.stamps.keepingRows }),
     bulletin: bulletinTeaserOf(bulletinListingsKept(rows.bulletin), { limit: DOORSTEP_SIZES.bulletin }),

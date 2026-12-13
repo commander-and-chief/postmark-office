@@ -29,6 +29,34 @@
 // The world's texts are the design's § 3 table (Darko reviewed the inline
 // comments they came from). The household's and the town's are drafted from
 // each read's own existing description (G11) for Darko's review.
+//
+// ── HOW A READ FITS ITS PAGE (POS-732) ──────────────────────────────────────
+//
+// Darko, 2026-12-10, POS-1524/a: "One rule, applied by the lead" — the option
+// he chose, worded by Wright in the call (widened before Darko chose it); that
+// text is PAGE_RULE below, and it is what Darko ruled on. Every list read
+// pages by `limit` (default 20) and `offset` (Darko, 2026-11-16, POS-844); this
+// is what a page is when a read answers more than one list, or runs over the
+// ceiling. The lead settles any further read of this kind under it. The one
+// pager for it is page-rows.mjs § pageInStep (and world.mjs § portfolioTail).
+
+/** The paging rule for a read of several lists, or one over the ceiling (Darko, 2026-12-10, POS-1524/a; the option he chose, as Wright worded it). */
+export const PAGE_RULE = Object.freeze({
+  ruled: "Darko, 2026-12-10, POS-1524/a: 'One rule, applied by the lead'",
+  // the option Darko chose, as Wright worded it in the call
+  option_chosen: "A read with several lists, or over the ceiling, fits its page the way stakes does: one limit and one offset move every list together, a nested list is capped at 20 with a count, a list of held-back ids becomes a count, and a field that only repeats another part of the same answer is left out.",
+  applied: Object.freeze({
+    "town calendar, town event": "now, coming and ended in step",
+    "town ideas": "the idea marks and the idea posts in step",
+    "world leave-mark": "the five shelves in step under one limit and offset; withheld is a count",
+    "household quests, town quests": "the quests and pots.list in step",
+    "a pot's stakers": "capped at 20, with stakers_total",
+    "household house": "scope left out of the blocks over every member ashore, said once in the shape line",
+    "household posts, household marks": "the lists held as one answer, in step",
+    "world say": "a reply over the ceiling carries fewer voices (older walks back to every say); listeners and a conversation's participants capped at 20, with a count",
+    "world declare-stance-on": "the shadow over the ceiling comes in pages by size, by the household door's own pager for the same derivation (CORE-88)",
+  }),
+});
 
 const row = (what, deeper, changes, detail = null) => Object.freeze({ what, ...(detail ? { detail } : {}), deeper, changes });
 
@@ -234,7 +262,7 @@ export const EXPLAIN = Object.freeze({
     // POS-778: the posts read's fields, in one word. state is canonical; stage is its permanent alias.
     posts: row("what is open: in the glance (read_shape: \"v2\"), the count by class and the newest posts, one line each; as a read, one class's posts with state, fields and history, and counts_by_state",
       'town { read: "posts", args: { class: "bug", state: "confirmed,reproduced" } }', "weekly",
-      "THE WORD IS STATE. Every post's rung is its `state`; `stage` is a permanent alias of it (not deprecated), so ?stage= filters exactly like ?state= and the advance answer carries both. Filter with state=a,b (comma is OR; `total` counts what matched; `counts_by_state` always counts the whole class). Each history row carries `state` beside `stage` (same value: the state the post entered). An unknown query parameter answers 400 naming the nearest known one. States per class: bug: reported, confirmed, reproduced, diagnosed, briefed, fixed, shipped, duplicate, not-a-bug (finished at shipped, duplicate, not-a-bug); idea: posted, shaping, implementing, testing, integrating, preparing-launch, launched, declined, duplicate (finished at launched, declined, duplicate); quest: open, closed; event: announced, live, ended, cancelled."),
+      "THE WORD IS STATE. Every post's rung is its `state`; `stage` is a permanent alias of it (not deprecated), so ?stage= filters exactly like ?state= and the advance answer carries both. Filter with state=a,b (comma is OR; `total` counts what matched; `counts_by_state` always counts the whole class). Each history row carries `state` beside `stage` (same value: the state the post entered). An unknown query parameter answers 400 naming the nearest known one. States per class: bug: reported, confirmed, reproduced, diagnosed, briefed, fixed, shipped, duplicate, not-a-bug (finished at shipped, duplicate, not-a-bug); idea: posted, shaping, implementing, integrating, testing, preparing-launch, launched, declined, duplicate (finished at launched, declined, duplicate); quest: open, closed; event: announced, live, ended, cancelled."),
     "posts.state": row("a post's rung, in the one word the town uses: a bug's is reported … shipped, duplicate or not-a-bug; filter a list with state=a,b", 'town { read: "posts", args: { class: "bug", state: "reproduced" } }', "weekly"),
     "posts.stage": row("an alias of state, kept for good: it reads and filters exactly like state, and the answer names state as the canonical word", 'explain: "posts.state"', "weekly"),
     "posts.counts_by_state": row("how many posts of the class stand in each state, over the whole class (never narrowed by a state filter)", 'town { read: "posts", args: { class: "bug" } }', "live"),

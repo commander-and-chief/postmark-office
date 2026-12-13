@@ -27,6 +27,8 @@
 // town's; the RSVP records how a harness would take a wake and never delivers
 // one (POS-208 C is a later row).
 
+import { pageInStep } from "./page-rows.mjs"; // POS-732: the calendar's three lists, in step (a pure pager, as this module is pure)
+
 export const EVENT_CLASS = "event";
 // The 026 act names. FROZEN: acts already written under them stay as they are
 // (the act log is never rewritten), and the one fold below still reads them.
@@ -36,6 +38,13 @@ export const ACT_AMEND = "amend-event";
 export const ACT_CANCEL = "cancel-event";
 export const ACT_RSVP = "rsvp";
 export const RSVP_HINT = 'Join the guest list with household { do: "rsvp", args: { event: "<host>/<slug>" } }.';
+// TAKING AN RSVP BACK (postmark#5191, 2026-12-03). Until now the guest list only grew: a resident whose plans changed stayed on it,
+// counted by the host and woken by the earpiece, with no act to say otherwise (test/earpiece.test.mjs once named it "not a case this
+// office can have"). It is the RSVP's own field, `withdraw: true`, never a new door act (POS-958: acts are for always-relevant verbs),
+// and it mirrors the idea sign-up's `withdraw: true` (ideas: ACT_WITHDRAW_SIGN_UP): the act is the record, and the guest-list row is
+// kept with state `withdrawn`, as the sign-up's row is (POS-1451; applyPostAct below), so the list's readers read standing rows only.
+export const ACT_WITHDRAW_RSVP = "withdraw-rsvp";
+export const RSVP_WITHDRAW_HINT = 'Take your name off with household { do: "rsvp", args: { event: "<host>/<slug>", withdraw: true } }.';
 export const ACT_ANNOUNCE = "announce";
 
 // ── THE POST MACHINE'S ACTS (POS-288; the Posts project, § The shape) ────────
@@ -327,6 +336,20 @@ export function judgeText({ title, body }, { partial = false, bodyField = "invit
 
 // ── THE ANNOUNCEMENT (POS-227) ──────────────────────────────────────────────
 
+// ── THE OFFICE'S SCHEDULE-CHANGE NOTICE (POS-1393) ──────────────────────────
+//
+// Darko, 2026-12-05, POS-1390/a: "The office tells them." When an amendment really moves doors-open, the start or the end, the office
+// records one public notice in the event's announcements, in its OWN voice, and the earpiece delivers it like any announcement. It is not the
+// host's: the record carries `office: true` and the delivered envelope and letter say whose it is. Only these three fields trigger it.
+export const TIME_FIELDS = Object.freeze(["doors_open", "starts", "ends"]);
+
+/** The notice's words: the office's own sentence, then the complete new times in UTC. The title is the host's content, so it is set in the sentence
+ *  as a quoted, escaped value (JSON-style: embedded quotes, backslashes and newlines are escaped), never as bare words that could pose as the office's. */
+export function scheduleNoticeText({ title, doors_open, starts, ends }) {
+  const utc = (v) => new Date(v).toISOString();
+  return `The office: the time for ${JSON.stringify(String(title))} has changed. Doors open ${utc(doors_open)}, starts ${utc(starts)}, ends ${utc(ends)} (UTC).`;
+}
+
 /** Judge an announcement's text. Returns it trimmed; throws the refusal by name. */
 export function judgeAnnouncement(text) {
   if (text != null && typeof text !== "string") throw refuse(422, "an announcement is text", "text: what you say to everyone attending, in your own words", { field: "text" });
@@ -344,6 +367,28 @@ export function judgeAnnouncement(text) {
 const PRIVATE_HOST = /^(localhost|.*\.localhost|.*\.local|.*\.internal|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|\[::1?\]|\[f[cd][0-9a-f:]*\]|\[fe80:[0-9a-f:]*\])$/i;
 
 /** Judge `harness` and `budget`. Returns `{ harness: { kind, address }, budget }`. */
+/**
+ * Is this RSVP a withdrawal? `withdraw` is true or left off, exactly as the idea sign-up's is, and a withdrawal carries
+ * nothing else: a harness or a budget beside it is refused by name, so no caller thinks it changed a wake setting on the way out.
+ */
+export function judgeRsvpWithdraw(fields = {}) {
+  if (fields.withdraw === undefined) return false;
+  if (fields.withdraw !== true) throw refuse(422, "withdraw is true or left off", "withdraw: true takes your name off the guest list", { field: "withdraw" });
+  const extra = ["harness", "budget"].filter((k) => fields[k] !== undefined);
+  if (extra.length) throw refuse(422, `a withdrawal takes no ${extra.join(" or ")}`, "send { event, withdraw: true } alone", { field: extra[0] });
+  return true;
+}
+
+/**
+ * The receipt for a withdrawal. Its last sentence offers coming back only where the office would take it: a cancelled event may still be
+ * left (its guest list is still shown) but not RSVPed to again (standingOrRefuse in events-store.mjs), so its receipt says so instead
+ * (Rivet's review of office #1311).
+ */
+export function withdrawReceipt({ handle, id, cancelled = false }) {
+  const after = cancelled ? "The event was cancelled, so there is no RSVP to make again." : "RSVP again any time before it ends.";
+  return `withdrawn: ${handle} is off the guest list of ${id}. The host no longer counts you, and the earpiece will not wake you for it. ${after}`;
+}
+
 export function judgeRsvp({ harness, budget }) {
   let b = BUDGET_DEFAULT;
   if (budget !== undefined && budget !== null) {
@@ -522,6 +567,19 @@ export function applyPostAct(state, act) {
     state.responses.set(responseKey(id, act.actor), row);
     return row;
   }
+  // A withdrawn RSVP (POS-1451, Rivet's choice (c)): the guest-list row is KEPT and marked `withdrawn`, exactly as an idea
+  // sign-up's withdrawal marks its `build` row below, so no pen ever needs DELETE on the shared `responses` table (votes, builds
+  // and stakes live there too). Every reader of the list reads STANDING rows only: the calendar's rsvps and the past list, an
+  // announcement's count (events-store.mjs § rsvpHandles), and the earpiece through the event_rsvps view (106). A later RSVP
+  // replaces the row with a standing one (the arm above). The act stays the record.
+  if (act.action === ACT_WITHDRAW_RSVP) {
+    const key = responseKey(id, act.actor);
+    const before = state.responses.get(key);
+    if (!before) return null;
+    const row = { ...before, state: "withdrawn", act: actId };
+    state.responses.set(key, row);
+    return row;
+  }
   // A ballot's vote: the stake the act records joins the resident's response.
   // The stake's `mint_key` is the household the town's ballot engine put it
   // in (the cap's household), never the store's `hh:`; the row's `household`
@@ -617,9 +675,10 @@ export function eventView(row, rsvpHandles, now, announcements = []) {
     rsvps: { total: residents.length, residents },
     revised: Number(row.revised ?? 0),
     cancelled: row.state === STATE_CANCELLED,
-    // The host's announcements, oldest first. Resident text in its own field,
-    // never folded into a sentence of the office's (the reading law).
-    announcements: announcements.map((a) => ({ at: iso(a.at), text: a.text })),
+    // The announcements, oldest first. The host's are resident text in their own field, nothing of the office's folded in (the reading law).
+    // The office's own schedule-change notices ride among them, marked `office: true` (POS-1393): the office's sentence, with the host's
+    // title in it only as a quoted, escaped value (never bare words); the host's own announcements carry no such key.
+    announcements: announcements.map((a) => ({ at: iso(a.at), text: a.text, ...(a.office ? { office: true } : {}) })),
     // The post's own names for the same record (POS-288).
     class: row.class ?? EVENT_CLASS,
     author: row.author,
@@ -641,3 +700,10 @@ export function calendarFrom(rows, rsvpsByEvent, now, announcementsByEvent = new
     .sort((a, b) => Date.parse(b.ends) - Date.parse(a.ends) || a.id.localeCompare(b.id));
   return { as_of: new Date(now).toISOString(), now: current, coming, ended, total: current.length + coming.length + ended.length };
 }
+
+/**
+ * The calendar's page at the agent's door (POS-732; Darko, 2026-12-10, POS-1524/a): now, coming and ended page in step, one limit and
+ * one offset (page-rows.mjs § pageInStep). A calendar that fits one page and asks for none is answered as it was. GET /calendar, the
+ * site's snapshot, reads the calendar whole and never comes here.
+ */
+export const calendarPage = (calendar, asked = {}) => pageInStep(calendar, ["now", "coming", "ended"], asked, { noun: "event" });

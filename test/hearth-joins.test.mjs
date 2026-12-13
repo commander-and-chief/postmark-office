@@ -85,7 +85,9 @@ const postOf = async (dir) => (await q("SELECT state, fields FROM posts WHERE id
 // ada, ben and cy are bound residents (a pin each, a house each); "ghost" is bound to nothing.
 // default is the town's own design (author postmark): already on the ballot, bound to no resident.
 let n = 0;
-async function town({ window = WINDOW, status = "staking", entries = [], onBallot = ["default"] } = {}) {
+const ROLL = { "ada-house": { residents: ["ada"] }, "ben-house": { residents: ["ben"] }, "cy-house": { residents: ["cy"] } };
+const PINS = { ada: { login: "ada-gh", id: 91 }, ben: { login: "ben-gh", id: 92 }, cy: { login: "cy-gh", id: 93 } };
+async function town({ window = WINDOW, status = "staking", entries = [], onBallot = ["default"], roll = ROLL, pins = PINS, ledger = null } = {}) {
   const dir = join(scratch, `town-${++n}`);
   const TOPIC = `hearth-default-${n}`;
   topics.set(dir, TOPIC);
@@ -95,11 +97,20 @@ async function town({ window = WINDOW, status = "staking", entries = [], onBallo
   // the fixture's town opens the Hearth quest (the live town did at its ship); every other word of its engine is the pinned town's own
   const mint = readFileSync(join(dir, "tools", "stamp-mint.mjs"), "utf8");
   const closed = "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: null, until: null })";
-  assert.equal(mint.split(closed).length, 2, "the pinned town names the hearth-entry quest once, closed");
-  writeFileSync(join(dir, "tools", "stamp-mint.mjs"), mint.replace(closed, () => "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-01', until: null })"));
+  // POS-1401: until the pin moved to World S214's town (3cce44ba) the pinned town named the quest once, closed (from: null), and this fixture opened it
+  // from 2026-11-01. That town has opened it itself (from 2026-11-15, postmark's own mint), so the fixture keeps the town's own row: a town that
+  // still names it closed is patched as before, and one that names it open must name it once, open, or the fixture says so.
+  const open = "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-15', until: null })";
+  if (mint.includes(closed)) {
+    assert.equal(mint.split(closed).length, 2, "an older pinned town names the hearth-entry quest once, closed");
+    writeFileSync(join(dir, "tools", "stamp-mint.mjs"), mint.replace(closed, () => "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-01', until: null })"));
+  } else {
+    assert.equal(mint.split(open).length, 2, "the pinned town names the hearth-entry quest once, open from 2026-11-15");
+  }
   writeFileSync(join(dir, "tools", "stamp-pubkey.pem"), PUB);
-  writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify({ ada: { login: "ada-gh", id: 91 }, ben: { login: "ben-gh", id: 92 }, cy: { login: "cy-gh", id: 93 } }));
-  writeFileSync(join(dir, "tools", "households.json"), JSON.stringify({ households: { "ada-house": { residents: ["ada"] }, "ben-house": { residents: ["ben"] }, "cy-house": { residents: ["cy"] } } }));
+  writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify(pins));
+  writeFileSync(join(dir, "tools", "households.json"), JSON.stringify({ households: roll }));
+  if (ledger) writeFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), `# stamp ledger\n\n${ledger.join("\n")}\n`);
   const ballot = {
     topic: TOPIC, title: "Postmark's default Hearth", status, cap_per_household_per_candidate: 20, window,
     candidates: [...onBallot], notes: ["Back the designs you'd like every new house to open in."],
@@ -267,8 +278,9 @@ test("5 · owed entries raise ONE row with the digest the quest pass itself prin
   const printed = []; const code = await questMain(["--town", dir, "--quest", "hearth-entry", "--date", "2026-12-02"], { log: (s) => printed.push(s), err: (s) => printed.push(`ERR ${s}`), env: {} });
   assert.equal(code, 0, printed.join("\n"));
   assert.equal(row.digest, /^digest: (sha256:[0-9a-f]{16})$/m.exec(printed.join("\n"))?.[1], "the row's digest is the pass's own");
-  assert.match(row.apply, /^node tools\/quest-pay-plan\.mjs --town \S+ --quest hearth-entry --date 2026-12-02 --apply --key \S+ --expect sha256:[0-9a-f]{16}$/);
-  assert.ok(row.apply.endsWith(`--expect ${row.digest}`), "the command that applies exactly this plan");
+  // until 2026-12-10 the bare `node tools/…` command; since POS-1497 the box's road around it, as the pass prints it
+  assert.match(row.apply, /^sudo -n bash -c "set -a; \. \/etc\/postmark-office\.env; set \+a; cd \/srv\/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=\/home\/meepo node tools\/quest-pay-plan\.mjs --town \S+ --quest hearth-entry --date 2026-12-02 --apply --key \S+ --expect sha256:[0-9a-f]{16}"$/);
+  assert.ok(row.apply.endsWith(`--expect ${row.digest}"`), "the command that applies exactly this plan");
   assert.match(row.plan, /^quest pay plan for hearth-entry — 4 Hearth entr\(ies\) qualify, 0 already paid, 2 pay nothing, 2 owed \(20 stamps\), dated 2026-12-02/,
     "the town's own default and ada's second design pay nothing");
   assert.match(l.all(), /OWED hearth:ember · ada · gh:91 · 10/);
@@ -293,6 +305,79 @@ test("5 · nothing owed raises no row, and clears a stale one", async () => {
   assert.equal(owedRowOf({ rows: [{ owed: false, why: "already paid" }], digest: "d", date: "2026-12-02", town: "/t" }), null);
 });
 
+// POS-1398: the box's owed file of 6 December planned kai's entry, already paid on 22 November under the household's older key.
+// The keeping producer, over the town's own engine: that row is never raised, the file the tick left with it is put right, and a
+// household that is genuinely owed is still raised, at exactly 10 under its own current key.
+const WINDOW_ROLL = {
+  "the-window-household": { name: "The Window Household", accounts: [{ login: "SaltPotatoChip", id: 316808893 }], residents: ["kai"] },
+  "the-lantern-house": { name: "The Lantern House", accounts: [{ login: "wren-gh", id: 4242 }], residents: ["wren"] } };
+const WINDOW_PINS = { kai: { login: "SaltPotatoChip", id: 316808893 }, wren: { login: "wren-gh", id: 4242 } };
+const KAI_PAID = "- 2026-11-22 · MINT → kai · 10 · for: quest:hearth-entry/gh:316808893 · by: the-town";
+const MOVED = ["- 2026-12-05 · registry: kai = hh:the-window-household", "- 2026-12-05 · registry: wren = hh:the-lantern-house"];
+// the box's file of 6 December, as the round read it
+const BOX_OWED = { v: 1, kind: "owed-quest-pay", quest: "hearth-entry", date: "2026-12-06", digest: "sha256:0123456789abcdef", stamps: 10,
+  entries: [{ ref: "hearth:the-window-household", handle: "kai", household: "hh:the-window-household", n: 10, author: "kai", merged: "2026-11-20" }] };
+
+test("5 · POS-1398: an entry the ledger paid under the household's older key is never raised; the stale row is cleared, and a genuinely owed household is still raised at 10 under its own key", async () => {
+  const only = await town({ roll: WINDOW_ROLL, pins: WINDOW_PINS, ledger: [KAI_PAID, ...MOVED], entries: [E("the-window-household", "kai", "2026-11-20T15:00:00Z")] });
+  const owed = join(scratch, "owed-pos1398.json");
+  writeFileSync(owed, JSON.stringify(BOX_OWED));
+  const ledger = readFileSync(join(only, "WHITE_PAGES", "stamp-ledger.md"), "utf8");
+  const a = await doRun(only, { owedFile: owed, today: "2026-12-06" });
+  assert.equal(a.rc, 0, a.l.all());
+  assert.match(a.l.all(), /the hearth-entry plan for 2026-12-06: 0 owed/);
+  const cleared = JSON.parse(readFileSync(owed, "utf8"));
+  assert.deepEqual([cleared.entries, cleared.digest, cleared.stamps], [[], null, 0], "the box's stale row is cleared: kai's entry is paid");
+  assert.equal(readFileSync(join(only, "WHITE_PAGES", "stamp-ledger.md"), "utf8"), ledger, "the ledger is never touched");
+
+  // with a household no Hearth line has paid beside it: that one alone is raised, at 10, under its current key
+  const both = await town({ roll: WINDOW_ROLL, pins: WINDOW_PINS, ledger: [KAI_PAID, ...MOVED],
+    entries: [E("the-window-household", "kai", "2026-11-20T15:00:00Z"), E("the-lantern-house", "wren", "2026-12-01T15:00:00Z")] });
+  writeFileSync(owed, JSON.stringify(BOX_OWED));
+  const b = await doRun(both, { owedFile: owed, today: "2026-12-06" });
+  assert.equal(b.rc, 4, b.l.all());
+  const row = JSON.parse(readFileSync(owed, "utf8"));
+  assert.deepEqual([row.stamps, row.entries.map((e) => [e.ref, e.handle, e.household, e.n])], [10, [["hearth:the-lantern-house", "wren", "hh:the-lantern-house", 10]]]);
+  assert.match(row.plan, /^ {2}hearth:the-window-household · kai · hh:the-window-household · 10 · already paid: kai on 2026-11-22 under gh:316808893 · by kai on 2026-11-20$/m,
+    "the plan a hand reads says when, to whom and under which key it was paid");
+  // the hand's pass prints the same digest for the same clone and day: the apply would pay wren alone
+  const printed = []; const code = await questMain(["--town", both, "--quest", "hearth-entry", "--date", "2026-12-06"], { log: (s) => printed.push(s), err: (s) => printed.push(`ERR ${s}`), env: {} });
+  assert.equal(code, 0, printed.join("\n"));
+  assert.equal(row.digest, /^digest: (sha256:[0-9a-f]{16})$/m.exec(printed.join("\n"))?.[1]);
+
+  // the falsifier: the same town without kai's 22 November line raises kai's entry again
+  const unpaid = await town({ roll: WINDOW_ROLL, pins: WINDOW_PINS, ledger: MOVED, entries: [E("the-window-household", "kai", "2026-11-20T15:00:00Z")] });
+  const c = await doRun(unpaid, { owedFile: owed, today: "2026-12-06" });
+  assert.equal(c.rc, 4, c.l.all());
+  assert.deepEqual(JSON.parse(readFileSync(owed, "utf8")).entries.map((e) => [e.ref, e.household, e.n]), [["hearth:the-window-household", "hh:the-window-household", 10]]);
+});
+
+// POS-1498: THE DOOR HANDS THE PLAN THE ENGINE'S sameHouse. The test above cannot tell: its plan already holds the house's live
+// key (the registry lines move kai to hh:the-window-household), and engine.paid is keyed by the live key too, so the plan's
+// default sameHouse (a key is itself) finds the same line, and dropping the wiring leaves it green (measured, 10 December).
+// Here the PLAN holds an alias: with no registry line, the town's own keyOf answers kai's account key, gh:316808893, while
+// the ledger paid the house under its live key. Only the engine's sameHouse (paidHouseOf) joins the two.
+const KAI_PAID_LIVE = "- 2026-11-22 · MINT → kai · 10 · for: quest:hearth-entry/hh:the-window-household · by: the-town";
+
+test("5 · POS-1498: the door passes sameHouse: an entry the plan reads under its house's ACCOUNT key, paid under the house's live key, is already paid", async () => {
+  const owed = join(scratch, "owed-pos1498.json");
+  // kai's entry beside wren's, so the raised row carries the plan a hand reads, kai's line in it
+  const dir = await town({ roll: WINDOW_ROLL, pins: WINDOW_PINS, ledger: [KAI_PAID_LIVE],
+    entries: [E("the-window-household", "kai", "2026-11-20T15:00:00Z"), E("the-lantern-house", "wren", "2026-12-01T15:00:00Z")] });
+  const a = await doRun(dir, { owedFile: owed, today: "2026-12-06" });
+  assert.equal(a.rc, 4, a.l.all());
+  const row = JSON.parse(readFileSync(owed, "utf8"));
+  assert.match(row.plan, /^ {2}hearth:the-window-household · kai · gh:316808893 · 10 · already paid: kai on 2026-11-22 under hh:the-window-household · by kai on 2026-11-20$/m,
+    "LAW (POS-1398, quest-pay-plan.mjs § planQuestPays): \"already paid\" ... is a question about the house, not the spelling: the plan read kai's entry under the account key, and the door's sameHouse found the house's payment under its live key");
+  assert.deepEqual(row.entries.map((e) => [e.ref, e.household, e.n]), [["hearth:the-lantern-house", "gh:4242", 10]], "wren alone is owed");
+
+  // the control: the same town without kai's line raises kai's entry, under the account key the plan read
+  const unpaid = await town({ roll: WINDOW_ROLL, pins: WINDOW_PINS, ledger: [], entries: [E("the-window-household", "kai", "2026-11-20T15:00:00Z")] });
+  const c = await doRun(unpaid, { owedFile: owed, today: "2026-12-06" });
+  assert.equal(c.rc, 4, c.l.all());
+  assert.deepEqual(JSON.parse(readFileSync(owed, "utf8")).entries.map((e) => [e.ref, e.household, e.n]), [["hearth:the-window-household", "gh:316808893", 10]]);
+});
+
 test("5 · --dry prints what it would amend and raise, and writes nothing", async () => {
   const dir = await town({ entries: [E("ember", "ada", "2026-11-20T15:00:00Z", "A hearth with a reading nook.")] });
   const head = git(dir, "rev-parse", "HEAD").trim();
@@ -307,10 +392,15 @@ test("5 · --dry prints what it would amend and raise, and writes nothing", asyn
   assert.deepEqual(fileOf(dir).candidates, ["default"]);
   assert.equal(existsSync(owed), false);
   assert.equal((await amends(dir)).length, 0, "a dry run makes no act");
-  assert.equal(await main(["--town", dir, "--dry", "--topic", topicOf(dir)], process.env), 4, "the command's --dry is the same run");
+  assert.equal(await main(["--town", dir, "--dry", "--topic", topicOf(dir), "--today", DAY], process.env), 4, "the command's --dry is the same run");
   assert.equal(await main([], process.env), 2, "no --town is the usage");
+  for (const bad of ["2026-13-40", "2026-02-30", "12-02-2026", ""]) {
+    assert.equal(await main(["--town", dir, "--dry", "--topic", topicOf(dir), "--today", bad], process.env), 2, `--today "${bad}" is the usage error`);
+  }
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "a bad --today wrote nothing");
+  assert.equal(existsSync(owed), false, "a bad --today raised no row");
   // the command itself, as the box's read before install runs it (a child process over the same clone)
-  const child = spawnSync(process.execPath, [join(ROOT, "deploy", "hearth-joins.mjs"), "--town", dir, "--dry", "--topic", topicOf(dir)], { encoding: "utf8", cwd: ROOT, env: process.env });
+  const child = spawnSync(process.execPath, [join(ROOT, "deploy", "hearth-joins.mjs"), "--town", dir, "--dry", "--topic", topicOf(dir), "--today", DAY], { encoding: "utf8", cwd: ROOT, env: process.env });
   assert.equal(child.status, 4, child.stderr);
   assert.match(child.stdout, /DRY: would amend postmark-pen\/ballot-hearth-default-\d+ as office's hand, adding 1 choice\(s\) at the end: ember/);
   assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "the child wrote nothing either");

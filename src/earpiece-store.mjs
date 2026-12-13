@@ -32,9 +32,10 @@
 import { officeRead, officeWrite } from "./world2-pen.mjs";
 import { householdKeyFor } from "./world2-claims.mjs";
 import { composeAnchor } from "./world-journal.mjs";
-import { refuse, EVENT_CLASS, ACT_RSVP } from "./events.mjs";
+import { refuse, EVENT_CLASS, ACT_RSVP, ACT_WITHDRAW_RSVP } from "./events.mjs";
 import { standpointHandle, announcementsOf } from "./events-store.mjs";
-import { CHARGED, KIND_NEWS, KIND_ANNOUNCEMENT } from "./earpiece.mjs";
+import { CHARGED, KIND_NEWS, KIND_ANNOUNCEMENT, standingFirstRsvps } from "./earpiece.mjs";
+import { pageRows } from "./page-rows.mjs";
 
 const EVENT_COLUMNS = "id, title, host, household, place_mark, place_x, place_y, doors_open, starts, ends, cancelled";
 const iso = (v) => (v == null ? null : new Date(v).toISOString());
@@ -69,15 +70,13 @@ export async function announcedFor(client, now) {
     return { ...a, n };
   });
   const ids = [...seen.keys()];
+  // The rsvp acts AND their withdrawals, in order: a resident who took their RSVP back is off the list from that act on
+  // (earpiece.mjs § standingFirstRsvps), so a later RSVP starts their attending afresh.
   const { rows: rsvpActs } = await client.query(
-    "SELECT id, object, actor FROM acts WHERE class = $1 AND action = $2 AND object = ANY($3) ORDER BY id",
-    [EVENT_CLASS, ACT_RSVP, ids]);
-  const first = new Map();
-  for (const r of rsvpActs) {
-    const k = `${r.object} ${r.actor}`;
-    if (!first.has(k)) first.set(k, { event: r.object, handle: r.actor, act: Number(r.id) });
-  }
-  return { events: events.filter((e) => seen.has(e.id)), announcements, firstRsvps: [...first.values()] };
+    "SELECT id, object, actor, action FROM acts WHERE class = $1 AND action = ANY($2) AND object = ANY($3) ORDER BY id",
+    [EVENT_CLASS, [ACT_RSVP, ACT_WITHDRAW_RSVP], ids]);
+  return { events: events.filter((e) => seen.has(e.id)), announcements,
+    firstRsvps: standingFirstRsvps(rsvpActs, { rsvp: ACT_RSVP, withdraw: ACT_WITHDRAW_RSVP }) };
 }
 
 export async function rsvpsFor(client, eventIds) {
@@ -173,16 +172,17 @@ export async function earpieceAtOffice(fields, key, { env = process.env } = {}) 
     const household = await officeRead((c) => householdKeyFor(c, handle), { env });
     return await officeWrite(async (c) => {
       const { rows: rs } = await c.query("SELECT harness, budget FROM event_rsvps WHERE event = $1 AND handle = $2", [event, handle]);
-      if (!rs.length) throw refuse(404, `${handle} has not RSVPed to "${event}"`, 'household { do: "rsvp", args: { event } } — and town { read: "calendar" } names the events');
+      if (!rs.length) throw refuse(404, `${handle} is not on the guest list of "${event}"`, 'household { do: "rsvp", args: { event } } — and town { read: "calendar" } names the events');
       const wakes = await wakesOf(c, event, handle);
       const budget = Number(rs[0].budget);
       const used = wakes.filter((w) => w.kind !== KIND_ANNOUNCEMENT && CHARGED.includes(w.status)).length;
-      return {
+      // POS-732: the wakes page (`limit`, default 20, and `offset`); the budget is counted over every wake, before the cut
+      const rows = wakes.map((w) => ({ kind: w.kind ?? KIND_NEWS, wake_n: w.wake_n, sent_at: w.sent_at, status: w.status, harness: w.harness,
+        budget_left: w.budget_left, ...(w.detail ? { detail: w.detail } : {}) }));
+      return pageRows(rows, { limit: fields?.limit, offset: fields?.offset }, { noun: "wake", key: "wakes", around: {
         event, handle, harness: rs[0].harness, budget, budget_left: Math.max(0, budget - used),
-        wakes: wakes.map((w) => ({ kind: w.kind ?? KIND_NEWS, wake_n: w.wake_n, sent_at: w.sent_at, status: w.status, harness: w.harness,
-          budget_left: w.budget_left, ...(w.detail ? { detail: w.detail } : {}) })),
         note: "your own wakes for this event, newest first; delivered and fell_back are charged to the budget, failed is not; an announcement's wake (kind: \"announcement\", wake_n is its number) is never charged",
-      };
+      } });
     }, { env, household });
   } catch (e) {
     if (e && typeof e.code === "number" && typeof e.defect === "string") throw e;

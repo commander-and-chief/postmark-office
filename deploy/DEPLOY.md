@@ -2264,8 +2264,13 @@ its two unit files.
 
 **Never on prod.** Prod binds no trust file, and every stamp verifier behaves
 exactly as before (with `STAMP_UAT_TRUST` unset or empty). This section teaches
-the UAT install; it has not been applied anywhere, and nothing here is a
-successful UAT crossing.
+the UAT install, and the Testing site's box (town-rig) has it: read there on
+11 December 2026, `/etc/postmark-uat/stamp-trust.json` (`root:root`) and a
+`uat-stamp-trust.conf` drop-in on five units (named below), all dated
+28 November 2026. Prod is unchanged. Whether a Testing-site crossing has since
+landed a Testing-site-signed mint is not known here: that day its keep tick
+said "mint catch-up OFF — the ledger arrived red", and its ferry refused at the
+verify.
 
 UAT signs its own mints with its own key, so its stamp ledger is a prod-signed
 prefix followed by UAT-signed lines. The town verifier takes a handoff (the base
@@ -2288,13 +2293,143 @@ operator-owned file, read through `src/stamp-trust.mjs`:
 - **The office's own consumers** read `STAMP_UAT_TRUST` from their own
   environment, with the same path: `postmark-office.service` (the admission
   replay and the store's stamp chain), `postmark-ferry.service` (the store mint
-  pass), `postmark-office-keep.service` (the keep tick's verify), and the dev
+  pass and the crossing's snapshot verify), `postmark-office-keep.service` (the keep tick's verify),
+  `postmark-office-keep-by-hand.service` (the same tick by hand: the same
+  `deploy/office-keep.sh` under the same env files), and the dev
   rehearsal's parity gate (`world2/tools/stamp-mint-parity.mjs`) when it runs
   there. Each gets `Environment=STAMP_UAT_TRUST=/etc/postmark-uat/stamp-trust.json`
-  in a UAT-only drop-in of its own. **That is a later operator install piece:
-  documented here, not applied, and no drop-in for it ships in this tree.**
+  in a UAT-only drop-in of its own. **On the Testing site the four units' drop-ins
+  are installed (`uat-stamp-trust.conf`, that one line each, 28 November 2026;
+  their contents read on 11 December 2026),
+  made by hand on the box: no drop-in for them ships in this tree.** The fifth
+  drop-in there is the town-tool sandbox's, the tree's own file above.
+- **A known defect (POS-1546):** with the variable set, the keep tick's
+  two-step mint (prepare, then land) does not pass the key rule and refuses.
 - **Rollback:** remove the drop-ins and `daemon-reload`. With the variable gone,
   every path is production's again.
+
+### The crossing verifies off the town lock, in the snapshot profile (POS-1320)
+
+**Nothing here is installed without Darko's plain go.** Shipping the release
+that carries it is not an instruction to install or start any unit below.
+
+**What changes on the box.**
+- **The ferry unit.** `postmark-ferry.service`'s `ExecStart` becomes
+  `/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh`. That script runs the
+  same steps, but it takes `town.lock` only in short holds:
+  - delivery;
+  - the landing onto an unmoved record;
+  - quests and the seal.
+
+  The mint, the ballot plan and every whole-ledger verify run off the lock, on
+  a snapshot it cuts under the lock. Each hold logs
+  `[ferry] town lock held <ms> ms (<hold>)`.
+- **Two new units.** `postmark-town-verify-snapshot.socket` and
+  `postmark-town-verify-snapshot@.service` are the sandbox's **snapshot
+  profile**. Each connection runs the office's pinned `stamp-verify` in
+  `/srv/postmark-office/crossing-snapshot/tree`, bound read-only. It runs
+  **without the town clone**: that unit binds no clone path, and nothing in it
+  is writable. Every other line is `postmark-town-tool@.service`'s:
+  - no env file;
+  - no network;
+  - `PrivateUsers`;
+  - the `/etc` allowlist;
+  - the syscall filter;
+  - the straggler kill.
+
+  This is Wright's settlement on POS-1320 (2026-12-08 03:25Z), "a read-only copy
+  to read, in place of the live clone".
+- **What stays.** `postmark-town-tool.socket` and its template are unchanged,
+  and keep the ferry and the quests.
+
+**Install** by hand, away from a crossing (not 23:50–00:40 or 11:50–12:40 UTC),
+once the release carrying this change is live. The order is:
+1. the probes;
+2. the socket;
+3. a real snapshot verify through it;
+4. only then the ferry unit.
+
+A ferry unit that runs the new script without the snapshot socket stops every
+crossing at its first verify. The message is "the town-tool sandbox did not
+answer … is postmark-town-verify-snapshot.socket installed". The delivery has
+landed by then; the mint and the ballots have not, and the keep tick pays the
+mints.
+
+**1. The probes, BEFORE the template is installed,** as POS-994's (b) and (d)
+above. They are transient units with this template's settings:
+```sh
+args=(); while IFS= read -r l; do args+=(-p "$l"); done < <(grep -E '^[A-Za-z]+=' /srv/postmark-office/deploy/postmark-town-verify-snapshot@.service \
+  | grep -vE '^(ExecStart|StandardInput|StandardOutput|StandardError|CollectMode|BindReadOnlyPaths=/srv/postmark-office/tools/)')
+```
+- **(b) Reach**, with the same probe file as POS-994's. Every secret must read
+  `ENOENT`. So must **the town clone itself, its `.git`, `WHITE_PAGES` and
+  `TOWN_BULLETIN`**, which are not there at all. Writing must read `EROFS`
+  everywhere but `/tmp`, and TCP must read `EAFNOSUPPORT`.
+- **(d) The straggler kill,** with
+  `--unit=postmark-town-verify-snapshot@proof-d.service`, so its cgroup matches
+  the guard.
+
+If anything reaches the clone or a secret, stop here: nothing is installed.
+
+**2. The socket.**
+```sh
+sudo cp /srv/postmark-office/deploy/postmark-town-verify-snapshot.socket \
+        /srv/postmark-office/deploy/postmark-town-verify-snapshot@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now postmark-town-verify-snapshot.socket
+systemctl show postmark-town-verify-snapshot.socket -p ActiveState -p Listen   # active, /run/postmark-town-verify-snapshot.sock (Stream)
+stat -c '%U %a' /run/postmark-town-verify-snapshot.sock                         # meepo 600
+```
+
+**3. A real snapshot verify through it.** Cut a snapshot of the clean head
+under the lock, as the crossing does, then verify it off the lock. Neither step
+writes in the town clone.
+```sh
+sudo -u meepo flock -w 300 /srv/postmark-office/town.lock sh -c '
+  c=/srv/postmark-office/town-clone
+  [ -z "$(git -C "$c" status --porcelain --untracked-files=no)" ] || { echo "the clone is not clean: stop"; exit 1; }
+  node /srv/postmark-office/tools/ferry-snapshot.mjs --clone "$c" --commit "$(git -C "$c" rev-parse HEAD)" --dest /srv/postmark-office/crossing-snapshot/tree'
+sudo -u meepo node /srv/postmark-office/tools/town-tool-sandbox.mjs verify-snapshot --snapshot /srv/postmark-office/crossing-snapshot/tree; echo "exit $?"
+# "✓ stamp-ledger verifies", exit 0
+journalctl -u 'postmark-town-verify-snapshot@*' --since -5min --no-pager | tail -3   # [town-tool] verify-snapshot: exit 0
+```
+Then remove the snapshot and its name by name:
+```sh
+sudo -u meepo rm -r /srv/postmark-office/crossing-snapshot/tree
+sudo -u meepo rm /srv/postmark-office/crossing-snapshot/commit
+```
+If the verify is not green, stop. The socket can stay or go (see rollback), and
+the ferry is still the installed one.
+
+**4. The ferry unit.**
+```sh
+sudo cp -n /etc/systemd/system/postmark-ferry.service /var/backups/postmark-ferry.service.pre-pos1320   # the rollback copy; -n keeps the first one
+sudo cp /srv/postmark-office/deploy/postmark-ferry.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+Nothing is started by hand: the next crossing is the first one under the new
+unit. After it:
+- `journalctl -u postmark-ferry` shows one `[ferry] town lock held … ms` line
+  per hold.
+- `journalctl -u 'postmark-town-verify-snapshot@*'` shows
+  `verify-snapshot: exit 0` for the crossing's verifies and each planned stake's.
+- The witness record names `--stage done`. It names `--stage overtaken` for a
+  crossing whose record kept moving: its delivery stands, but its mint and
+  ballots did not land.
+
+The week of crossings this is judged on is POS-1320's falsifier: no 30 s
+`[town-lock] … exit=1` refusal in the crossing minutes.
+
+**Rollback:**
+```sh
+sudo cp /var/backups/postmark-ferry.service.pre-pos1320 /etc/systemd/system/postmark-ferry.service
+sudo systemctl daemon-reload
+```
+The ferry runs its whole chain under one lock again, verifying in
+`postmark-town-tool@.service` as before. The snapshot socket can stay. To take
+it away, run
+`sudo systemctl disable --now postmark-town-verify-snapshot.socket` and remove
+its two unit files.
 
 ### The store mint at the crossing: the ferry's sandbox, then the switch (POS-341, prod)
 
@@ -2460,6 +2595,11 @@ sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p Work
 cd /srv/postmark-office && node --env-file=<(sudo cat /etc/postmark-office.env) world2/tools/stamp-mint-parity.mjs --clone /srv/postmark-office/town-clone
 #   expect: "ledger : store N, file N" … PARITY (exit 0). A DIFFERENCE stops here: report it, reconcile nothing.
 ```
+
+**POS-1309: the cutover's whole handoff** (where prod stands before the switch, parity, activation, the
+monthly close's dry run on prod's own settings, the landed-not-recorded window and its recovery, undo) is
+[STAMP-STORE-CUTOVER.md](STAMP-STORE-CUTOVER.md). Since POS-1309 every supported writer lands through the
+store, and a town verb run by hand is landed with `tools/stamp-land.mjs`, never a raw commit of the ledger.
 
 **Step 7: the switch.** Darko's go, after steps 1–6 are green on the day.
 ```sh
@@ -3958,3 +4098,45 @@ Darko, 2026-11-23 18:35 EST: "sparks, galleries, conversations, they should all 
 ### The events archive (the publisher half; POS-1203 with CORE-174)
 
 `deploy/site-refresh.sh` resets the extract tree before every fetch, so the site's capped events input could never accumulate. The site keeps an archive it merges and writes atomically itself at **`POSTMARK_EVENTS_ARCHIVE`**, and the publisher now (a) hands that path to `tools/fetch-town.mjs` beside `POSTMARK_LETTER_CACHE`, **default `$SITE_REFRESH_ROOT/events-archive.json`** (an explicitly set path is respected; one inside `site/`, `build/` or `town/` is refused), and (b) **seeds it once, only when it does not exist**, from the events input a previous pass left in the extract tree, **before** this pass's reset takes it. The bytes are copied as they are (their own evidence and read stamps stay; nothing is restamped as newly read) and `events-archive.json.seed-note.json` names the source and says it is a *retained pre-reset input, not a verified last-published snapshot* (a release holds `dist-town`, not the raw input, and the build tree's overlaid copy can be a failed attempt's). An existing archive is never touched, an empty or committed input is no seed, and with nothing to seed from the pass logs `events archive: nothing to seed from … a bootstrap coverage limit, not proof nothing was lost`. Nothing is rebuilt from rendered HTML. **Activation and the read-back of whatever source exists are the operator's, in the handover; no production action is taken by the lane.** The site's merge, provenance and atomic write are CORE-174 (#486).
+
+## 105: the co-sign keeps the Office's sentence about a joiner's inviter (POS-1433)
+
+On 2026-12-03, on the testers' thread (POS-1371), grey-donovan of Castle Solange wrote:
+
+> Look it over showed "Who invited you? PUBLIC: Seven Verity". Now our house's first steps still offer `invited-by`, so we think it wasn't kept. If so, the inviter loses the credit and nobody's told.
+
+The declaration already builds the Office's sentence about the inviter (`src/arrival-invite.mjs § inviteReceipt`: "Recorded publicly: invited by …", or "Not recorded: …"), but the new-house co-sign ran the declaration and dropped its answer, so the berth key's `/me` could not say it. Now the co-sign keeps it on the berth's row, in the same statement that binds the berth (`src/oauth.mjs`: `UPDATE berths SET cosigned_gh_id = ?, cosigned_gh_login = ?, cosigned_at = ?, invite_receipt = ? …`), and `/me` returns it as `invite`. Prod's office and the Testing site's office keep paperwork in the store (`OFFICE_PAPERWORK_STORE=1`), and so does the dev office (§ The dev rehearsal, step 4), so that statement writes `oauth_berths` (`src/paperwork.mjs`).
+
+**105** adds one nullable column, `oauth_berths.invite_receipt` (text). NULL means no inviter was named, or the berth was co-signed before the column existed: old rows are not given an outcome they never recorded, and credit is never re-judged. It needs no grant change: 031 gives `office_api` UPDATE on `oauth_berths`, and its row policy covers every column. There is no backfill and no row changes. It is additive and idempotent (`ADD COLUMN IF NOT EXISTS`): an office without this code reads the row as before (`SELECT *`) and ignores the column, and a re-run changes nothing.
+
+Box steps (Jetto's hand, never a lane's):
+
+1. **Apply and prove 105 BEFORE the code, on every store that runs it:** prod's (`world2_dev`) before the ship; the Testing site's (`world2_uat`) before a carry to it; and the dev office's (`w2_devsandbox_20260925`) before the open train carries #1358 to dev. Naming dev here holds the dev carry (`.github/scripts/dev-follow-lib.mjs`) until 105 is on dev's store.
+   - **Why the order.** The co-sign's statement names the column, so the new code on a store without it fails at the new-house co-sign, after the declaration has run. Read in `src/oauth.mjs`, not walked: on a store without the column the statement fails after the declaration has founded the house (it runs after `declareViaOffice`), the berth is left unbound, and the error falls to the co-sign's catch, so the person is shown "The declaration bounced … Nothing was founded".
+   - **What was measured, and what was only read.** On 10 December 2026, on the Testing site's store, the statement's shape was planned, never run: before 105, `EXPLAIN UPDATE oauth_berths SET …, invite_receipt = NULL WHERE false` failed on the missing column; after 105 was applied there as `world2_owner`, the same plan succeeded and the probe below read true. The co-sign itself was not walked. The Testing site's office, still on 9 December's tree, kept serving on the store with 105, as the header says an older office will.
+   - **Approving the train PR IS the deploy** (§ The auto-deploy), so the SQL cannot come from the tag. Source it from the reviewed commit, or from `train/2026-w50`, where #1358 landed as `d90176be`; the 105 file is the same at both.
+   - **The session waits at most 5 s for the lock.** 105's file sets no `lock_timeout` (094's sets 5 s inside its own transaction), and without one its `ALTER` would wait behind a long transaction on `oauth_berths` and queue every berth read behind it. So the block sets the same 5 s in the session, before the file runs (`SET lock_timeout = 5000`, in milliseconds). If it times out (`canceling statement due to lock timeout`, `lock_not_available`), nothing has changed: wait for the long transaction to finish and run the block again. It is `ADD COLUMN IF NOT EXISTS`, so a re-run is safe.
+   - The pipe is 094's above, with 105's file name and the session's timeout:
+   ```sh
+   set -o pipefail   # a git show that finds no file fails the block, instead of piping nothing
+   CLONE=G:/Postmark/repo-clones/wright/office
+   REF=d90176be47a67edcb145d1c41a185fd448f08e7e   # #1358's merge into train/2026-w50; or REF=origin/train/2026-w50
+   git -C $CLONE fetch -q origin
+   git -C $CLONE show "$REF:world2/schema/105_berth_invite_receipt.sql" | ssh meepo-ec2 'set -e
+     DB=$(sudo sed -n "s|^WORLD2_PG_URL=.*/\([^/?\"]*\).*|\1|p" /etc/postmark-office.env); echo "db: $DB"; test -n "$DB"
+     sudo -n -u postgres psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "SET ROLE world2_owner;" -c "SET lock_timeout = 5000;" -f -'
+   ```
+   On the Testing site, the same file from the same commit, applied as `world2_owner` to `world2_uat`, with the same 5 s timeout in the session.
+
+   On dev, the same block and the same proof with `/etc/postmark-office-dev.env` in place of `/etc/postmark-office.env`; the derived name must print `db: w2_devsandbox_20260925`, and never `world2_dev`.
+
+   Proof, on the box (the probe `world2/tools/migrations-landed.mjs` holds for 105):
+   ```sh
+   DB=$(sudo sed -n 's|^WORLD2_PG_URL=.*/\([^/?"]*\).*|\1|p' /etc/postmark-office.env)
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'oauth_berths' AND column_name = 'invite_receipt')"   # t
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT data_type, is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'oauth_berths' AND column_name = 'invite_receipt'"   # text|YES
+   ```
+2. **Deploy the code only once step 1's proof reads as above:** on prod, the ship; on the Testing site, the carry.
+3. **Rollback** needs no store step, and 105 is not undone: the column is nullable, and older code neither reads nor writes it. A redeploy of the previous release leaves the column in place, unread.
+
+**Where it stands:** the Testing site's store (`world2_uat`) had 105 applied on 10 December 2026. Prod's (`world2_dev`) and dev's (`w2_devsandbox_20260925`) had not, read on 11 December 2026. Darko gave the go for prod's at the ship on 11 December (POS-1383/a), on the condition that a new-house co-sign is walked on the Testing site first; that walk had not happened when this was written.

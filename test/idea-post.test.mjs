@@ -572,11 +572,12 @@ test("POS-777 · an idea post's answers end `read` with the ABSOLUTE https://pos
 
 // ── POS-1337 · an idea is posted, then stands in its project's six stages, or takes one of the two exits ────────────────
 
-test("POS-1337 · an idea stands in posted, shaping, implementing, testing, integrating, preparing-launch, launched, or the exits declined and duplicate; the removed production words and the superseded candidate words are refused, naming the nine, on every surface", async () => {
+test("POS-1337 · an idea stands in posted, shaping, implementing, integrating, testing, preparing-launch, launched, or the exits declined and duplicate; the removed production words and the superseded candidate words are refused, naming the nine, on every surface", async () => {
   const { IDEA_STAGES, IDEA_POST_LAW } = await import("../src/ideas.mjs");
   const { execFileSync } = await import("node:child_process");
-  const NINE = ["posted", "shaping", "implementing", "testing", "integrating", "preparing-launch", "launched", "declined", "duplicate"];
-  const NINE_LINE = "posted, shaping, implementing, testing, integrating, preparing-launch, launched, declined, duplicate";
+  // POS-1404: Integrating before Testing (Darko's ruling of 5 December 2026, POS-1368); a presentation order only, the hands still move an idea to any stage
+  const NINE = ["posted", "shaping", "implementing", "integrating", "testing", "preparing-launch", "launched", "declined", "duplicate"];
+  const NINE_LINE = "posted, shaping, implementing, integrating, testing, preparing-launch, launched, declined, duplicate";
   // the old production words, and the candidate words (the reached-stage set) that were ruled and superseded within a day
   const NOT_STAGES = ["in-conversation", "ruled-in", "building", "built", "shipped", "shaped", "tested", "integrated"];
   assert.deepEqual([...IDEA_STAGES], NINE, "posted, the project's six stages in order, then the two exits");

@@ -4,6 +4,7 @@
 //   node deploy/hearth-joins.mjs --town <clone> --dry [--topic hearth-default]       what it would amend and raise; writes nothing
 //   node deploy/hearth-joins.mjs --prepare <plan> --town <snapshot> --live-town <clone>   the keeping tick, OFF the town lock (§ 3)
 //   node deploy/hearth-joins.mjs --apply <plan> --town <clone> --owed <file>              the keeping tick, under the town lock (§ 3)
+//   --today YYYY-MM-DD   the run day (New York) in place of the clock: for tests and a dated re-run; the box's tick passes none
 //
 // ── WHY IT EXISTS (Darko, 2026-11-22) ────────────────────────────────────────
 //
@@ -240,7 +241,7 @@ export async function prepare({ town, liveTown = town, topic = TOPIC, now = Date
     else {
       const items = hearthItems(entries, { source });
       const rows = planQuestPays({ items, quest: QUEST, terms: engine.terms, houseOf,
-        isMeep: engine.isMeep, paid: engine.paid, lineOf: engine.lineOf, date: today, rejected: new Set() });
+        isMeep: engine.isMeep, paid: engine.paid, sameHouse: engine.sameHouse, lineOf: engine.lineOf, date: today, rejected: new Set() }); // POS-1398
       const digest = planDigest(rows);
       plan.pay.owed = owedRowOf({ rows, digest, date: today, town: liveTown, raised: new Date(now).toISOString() });
       log(`${tag} the ${QUEST} plan for ${today}: ${rows.filter((r) => r.owed).length} owed, digest ${digest}`);
@@ -326,6 +327,9 @@ async function defaultAct({ town, topic, choices, today, now, env }) {
 
 function arg(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; }
 
+/** A YYYY-MM-DD string that is a real calendar day (2026-13-40 and 2026-02-30 are not). PURE. */
+const isRealDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s ?? "")) && ymd(new Date(`${s}T00:00:00Z`)) === s;
+
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const town = arg(argv, "--town");
   const topic = arg(argv, "--topic") ?? TOPIC;
@@ -337,6 +341,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     + "       node deploy/hearth-joins.mjs --prepare <plan> --town <snapshot> --live-town <clone> [--topic hearth-default]   (the tick, off the lock: reads, writes only the plan)\n"
     + "       node deploy/hearth-joins.mjs --apply <plan> --town <clone> --owed <file>                                       (the tick, under the lock; exit 6 when the plan is stale)";
   if (!town || !TOPIC_RE.test(topic) || (prepareTo && applyFrom) || (!prepareTo && !dry && !owedFile)) { console.error(usage); return 2; }
+  const today = arg(argv, "--today");
+  if (argv.includes("--today") && !isRealDay(today)) { console.error(`[hearth-joins] --today "${today ?? ""}" is not a real YYYY-MM-DD day`); return 2; }
   if (!existsSync(join(town, "tools", "stamp-mint.mjs"))) { console.error(`[hearth-joins] no tools/stamp-mint.mjs in ${town}: --town names the town clone`); return 2; }
   if (prepareTo) {
     const liveTown = arg(argv, "--live-town");
@@ -350,7 +356,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     try { plan = readPlan(resolve(applyFrom)); } catch (e) { console.error(`[hearth-joins] the plan does not read (${String(e?.message ?? e).split("\n")[0]}): nothing was written`); return 1; }
     return apply(plan, { town: resolve(town), owedFile: resolve(owedFile), env });
   }
-  return run({ town: resolve(town), owedFile: owedFile ? resolve(owedFile) : null, dry, topic, env });
+  return run({ town: resolve(town), owedFile: owedFile ? resolve(owedFile) : null, dry, topic, env, ...(today ? { today } : {}) });
 }
 
 const isMain = (() => {

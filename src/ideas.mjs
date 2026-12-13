@@ -9,14 +9,14 @@
 //
 // ── A PERMISSIVE LAW ────────────────────────────────────────────────────────
 //
-//   posted · shaping · implementing · testing · integrating · preparing-launch
+//   posted · shaping · implementing · integrating · testing · preparing-launch
 //   · launched · declined · duplicate
 //
 // POSTED, THEN THE PROJECT'S SIX STAGES (Darko, 2026-12-03, POS-1337/a: "Posted,
 // then the six stages"; the stages are CORE-207's, one vocabulary on Linear and
 // in the town). An idea starts at "posted" while it waits in the Think Tank, then
-// shows its project's stage as it moves: shaping, implementing, testing,
-// integrating, preparing-launch, launched. "declined" and "duplicate" are the two
+// shows its project's stage as it moves: shaping, implementing, integrating,
+// testing, preparing-launch, launched. "declined" and "duplicate" are the two
 // exits. The stage that reads "preparing launch" to a resident is spelled
 // `preparing-launch` on the wire, as every multi-word state here is hyphenated
 // (not-a-bug, the old in-conversation): one value, no space and no second spelling.
@@ -54,9 +54,13 @@ import {
   ACT_AWARD, ACT_STAKE, ACT_UNSTAKE, ACT_RETURN, RESPONSE_BUILD, RESPONSE_STAKE,
 } from "./events.mjs";
 import { handsOf, holdsHand, notThisHand } from "./named-hand.mjs";
+import { pageInStep } from "./page-rows.mjs"; // POS-732: the Think Tank's two lists, in step
 import { LINK_RE, PAID_STAGES, judgeHandleField } from "./bugs.mjs";
 
 export const IDEA_CLASS = "idea";
+
+/** The Think Tank's page (POS-732; Darko, 2026-12-10, POS-1524/a): the idea marks and the idea posts in step, one limit and one offset. */
+export const ideasPage = (tank, asked = {}) => pageInStep(tank, ["ideas", "posts"], asked, { noun: "idea" });
 
 export const STATE_POSTED = "posted";
 export const STATE_LAUNCHED = "launched";
@@ -64,7 +68,7 @@ export const STATE_DECLINED = "declined";
 export const STATE_DUPLICATE = "duplicate";
 
 /** Every stage an idea may stand in: posted (waiting in the Think Tank), the project's six stages, then the two exits. The hands move it to any of them, in any order. `preparing-launch` is the one wire spelling of "preparing launch". */
-export const IDEA_STAGES = Object.freeze([STATE_POSTED, "shaping", "implementing", "testing", "integrating", "preparing-launch", STATE_LAUNCHED, STATE_DECLINED, STATE_DUPLICATE]);
+export const IDEA_STAGES = Object.freeze([STATE_POSTED, "shaping", "implementing", "integrating", "testing", "preparing-launch", STATE_LAUNCHED, STATE_DECLINED, STATE_DUPLICATE]);
 /** The stages an idea is finished in (the Posts project: "every class declares its finished states"): the project's last stage and the two exits. */
 export const IDEA_FINISHED = Object.freeze([STATE_LAUNCHED, STATE_DECLINED, STATE_DUPLICATE]);
 
