@@ -140,14 +140,14 @@ test("a carried roll that is genuinely empty is a roll: a presence stamp, the gr
   assert.ok(named.includes("finn"), "the ground half needs no roll");
 });
 
-test("a refresh the store refuses keeps the last good load, and the stamp still reads it", { skip: SKIP }, async () => {
-  const keep = process.env.WORLD2_PG_URL;
-  try {
-    process.env.WORLD2_PG_URL = "postgres://office_api:x@127.0.0.1:9/none";
-    const after = await store.refreshStoreRoll();
-    assert.ok(Array.isArray(after) && after.includes("mira"), `a refused refresh dropped the load it had: ${JSON.stringify(after)}`);
-  } finally { process.env.WORLD2_PG_URL = keep; }
-  bothWitness((await world.witnessStampAt("rook", { ...ORIGIN })).witnesses, "witnessStampAt after a refused refresh");
+// A SUCCESSFUL REFRESH ONLY. That a refused refresh keeps the last good load is the producer's own source
+// (town-index-store.mjs § refreshStoreRoll: `_rollHandles` is assigned only when the answer is not refused), not this test:
+// in-process, the store's pool is already open, so pointing the env at a dead store does not make a refresh refuse (the
+// accepted review of f21ab669). A first load the store refuses is the fresh-process test below.
+test("a later refresh keeps the roll loaded, and the stamp still reads it", { skip: SKIP }, async () => {
+  const after = await store.refreshStoreRoll();
+  assert.ok(Array.isArray(after) && after.includes("mira"), `the refresh dropped the roll: ${JSON.stringify(after)}`);
+  bothWitness((await world.witnessStampAt("rook", { ...ORIGIN })).witnesses, "witnessStampAt after a later refresh");
 });
 
 test("witnessStamp, the standpoint form (marks, spark plans, stance, holding, units, kinds, creature acts, encounters): the same two witnesses", { skip: SKIP }, async () => {
