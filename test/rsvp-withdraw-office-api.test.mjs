@@ -33,6 +33,21 @@ after(() => pen.end());
 const H = 3_600_000;
 // Derived from the clock: the pen files an act under the crossing open now, and refuses one stamped for a window not yet open.
 const NOW = Date.now();
+// ONE CLOCK FOR THE ACT AND THE PEN (POS-1569; Jetto, 2026-12-13: "derive the act's crossing and the store's window from one
+// instant, so a run across a crossing can't split them. Keep the pen's refusal as the thing under test"). A write below is stamped
+// at its own instant (NOW, NOW + a minute, …), which files the act under currentCrossing(that instant) (events-store.mjs § actRow);
+// the pen's late-crossing guard reads its open window from Date.now() itself (world2-pen.mjs § lateCrossingGuard, which insertAct
+// calls with no `now`). Read apart, a write stamped a minute ahead files under the next crossing while the wall clock is still in
+// the last one, and the pen refuses it, rightly: "a row for crossing 369 may not enter the record while the open window is 368"
+// (office main 3f647634, run 49106466532). So each write runs with the clock at its own instant, still moving forward from there:
+// the guard is the real one, unchanged, and reads the same crossing the act was filed under.
+const wallNow = Date.now;
+async function at(instant, write) {
+  const from = wallNow();
+  Date.now = () => instant + (wallNow() - from);
+  try { return await write(); } finally { Date.now = wallNow; }
+}
+const rsvp = (args, key, now) => at(now, () => rsvpAtOffice(args, key, { now, env: ENV }));
 const GUEST = { household: "beetle-house", handles: new Set(["beetle"]) };
 const HOST = { household: "host-house", handles: new Set(["host"]) };
 
@@ -63,7 +78,7 @@ test("rsvp withdraw as office_api · the row is kept and marked withdrawn; the c
   await event(id);
 
   // The control: the same role's RSVP writes, and every reader sees the guest, so a red below is the withdrawal's alone.
-  await rsvpAtOffice({ event: id }, GUEST, { now: NOW, env: ENV });
+  await rsvp({ event: id }, GUEST, NOW);
   assert.deepEqual(await rowsFor(id), [{ handle: "beetle", state: "standing" }], "the RSVP, written as office_api, put the resident on the list");
   assert.deepEqual(await earpieceGuests(id), ["beetle"], "control: the earpiece's view shows a standing guest");
   assert.deepEqual(await calendarGuests(id, NOW), { total: 1, residents: ["beetle"] }, "control: the calendar counts a standing guest");
@@ -71,7 +86,7 @@ test("rsvp withdraw as office_api · the row is kept and marked withdrawn; the c
 
   let r;
   try {
-    r = await rsvpAtOffice({ event: id, withdraw: true }, GUEST, { now: NOW + 60_000, env: ENV });
+    r = await rsvp({ event: id, withdraw: true }, GUEST, NOW + 60_000);
   } catch (e) {
     assert.fail(`LAW CORE-227/c: "I accept 1311's assertion" (a resident may take back their own RSVP before the event ends): withdrawal as office_api was refused ${e?.code} "${e?.defect ?? e?.message}"`);
   }
@@ -91,7 +106,7 @@ test("rsvp withdraw as office_api · the row is kept and marked withdrawn; the c
   assert.deepEqual(await calendarGuests(id, NOW + 120_000), { total: 0, residents: [] }, "the calendar, read through the office's own role, stops counting them");
   assert.deepEqual(await calendarListGuests(id, NOW + 120_000), { total: 0, residents: [] },
     "the calendar's list read (GET /calendar, the site's calendar page, town-read-v2's RSVP count) stops counting the withdrawn guest");
-  const said = await announceAtOffice({ event: id, text: "Bring a lamp." }, HOST, { now: NOW + 180_000, env: ENV });
+  const said = await at(NOW + 180_000, () => announceAtOffice({ event: id, text: "Bring a lamp." }, HOST, { now: NOW + 180_000, env: ENV }));
   assert.match(said.receipt, /wakes the 0 residents who RSVPed/, "the host's announcement counts no withdrawn guest");
 
   // Rivet (c): "add no DELETE privilege over the shared table"
@@ -99,17 +114,17 @@ test("rsvp withdraw as office_api · the row is kept and marked withdrawn; the c
   assert.equal(del, false, "office_api holds no DELETE on responses: votes, builds and stakes stay out of the pen's reach");
 
   // A second withdrawal has nothing standing to take back (the own-key 403 and the before-end 409 are below).
-  await assert.rejects(rsvpAtOffice({ event: id, withdraw: true }, GUEST, { now: NOW + 200_000, env: ENV }),
+  await assert.rejects(rsvp({ event: id, withdraw: true }, GUEST, NOW + 200_000),
     (e) => e.code === 409 && /beetle is not on the guest list/.test(e.defect));
 });
 
 test("rsvp withdraw as office_api · rejoin restores standing: withdraw then RSVP again, and every reader counts the guest once more", async () => {
   const id = "host/beetle-return";
   await event(id);
-  await rsvpAtOffice({ event: id }, GUEST, { now: NOW, env: ENV });
-  await rsvpAtOffice({ event: id, withdraw: true }, GUEST, { now: NOW + 60_000, env: ENV });
+  await rsvp({ event: id }, GUEST, NOW);
+  await rsvp({ event: id, withdraw: true }, GUEST, NOW + 60_000);
   assert.deepEqual(await rowsFor(id), [{ handle: "beetle", state: "withdrawn" }]);
-  const back = await rsvpAtOffice({ event: id, budget: 4 }, GUEST, { now: NOW + 120_000, env: ENV });
+  const back = await rsvp({ event: id, budget: 4 }, GUEST, NOW + 120_000);
   assert.match(back.receipt, /you are on the guest list/);
   assert.deepEqual(await rowsFor(id), [{ handle: "beetle", state: "standing" }], "the RSVP's upsert sets the kept row standing again");
   assert.deepEqual(await earpieceGuests(id), ["beetle"], "the earpiece's view shows them again");
@@ -121,10 +136,10 @@ test("rsvp withdraw as office_api · rejoin restores standing: withdraw then RSV
 test("rsvp withdraw as office_api · the guards hold: another household's key is refused 403, an ended event 409, and nothing is written", async () => {
   const id = "host/beetle-guarded";
   await event(id);
-  await rsvpAtOffice({ event: id }, GUEST, { now: NOW, env: ENV });
+  await rsvp({ event: id }, GUEST, NOW);
   const before = await actsFor(id);
-  await assert.rejects(rsvpAtOffice({ event: id, withdraw: true, handle: "beetle" }, HOST, { now: NOW, env: ENV }), (e) => e.code === 403);
-  await assert.rejects(rsvpAtOffice({ event: id, withdraw: true }, GUEST, { now: NOW + 4 * H, env: ENV }), (e) => e.code === 409 && /has ended/.test(e.defect));
+  await assert.rejects(rsvp({ event: id, withdraw: true, handle: "beetle" }, HOST, NOW), (e) => e.code === 403);
+  await assert.rejects(rsvp({ event: id, withdraw: true }, GUEST, NOW + 4 * H), (e) => e.code === 409 && /has ended/.test(e.defect));
   assert.deepEqual(await actsFor(id), before, "a refused withdrawal wrote no act");
   assert.deepEqual(await rowsFor(id), [{ handle: "beetle", state: "standing" }], "a refused withdrawal left the guest standing");
 });
@@ -133,9 +148,9 @@ test("rsvp withdraw as office_api · the past calendar and the rebuild: an ended
   const id = "host/beetle-past";
   await event(id);
   const OTHER = { household: "moth-house", handles: new Set(["moth"]) };
-  await rsvpAtOffice({ event: id }, GUEST, { now: NOW, env: ENV });
-  await rsvpAtOffice({ event: id }, OTHER, { now: NOW, env: ENV });
-  await rsvpAtOffice({ event: id, withdraw: true }, GUEST, { now: NOW + 60_000, env: ENV });
+  await rsvp({ event: id }, GUEST, NOW);
+  await rsvp({ event: id }, OTHER, NOW);
+  await rsvp({ event: id, withdraw: true }, GUEST, NOW + 60_000);
   const past = await calendarAtOffice({ past: true }, { now: NOW + 4 * H, env: ENV });
   const ours = past.past.find((e) => e.id === id);
   assert.ok(ours, "the ended event is on the past list");
