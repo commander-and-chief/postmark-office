@@ -598,10 +598,15 @@ test("§ 6 the form's own presses (POS-1552): fresh Save and Cancel land true; a
   assert.ok(!badSlug.html.includes("<a href"), "a household the hint cannot name gets no link");
   assert.match(badSlug.html, /go back to your household's page and open the form from there again/);
   assert.ok(!badSlug.html.includes("<b>"), "and nothing of the hint is echoed");
-  // the control: a gone sign-in with no name-form hint (a connector's) is answered exactly as before
-  const connector = await press({ hidden: { pending_id: "a-connector-sign-in", nonce: "x" } }, "approve");
-  assert.equal(connector.status, 400);
-  assert.match(connector.html, /This sign-in expired\. Start over from your connector\./);
+  // the control: a gone sign-in with no name-form hint is UNKNOWN, not a known connector's road. It gets POS-1400's generic
+  // refusal (POS-1375 item 16), this office's configured website join and the connector alternative, and never the name form's
+  // page or its restart link
+  const unknown = await press({ hidden: { pending_id: "a-sign-in-with-no-hint", nonce: "x" } }, "approve");
+  assert.equal(unknown.status, 400);
+  assert.match(unknown.html, /This sign-in has expired or was already used, so this attempt can't go on\. Nothing more was run\./);
+  assert.ok(unknown.html.includes(`<a class="pm-btn" href="${base}/join/">Start again on the website</a>`), "the configured website's join");
+  assert.match(unknown.html, /If you came in through a connector instead \(an app linked to Postmark\), start over from there\./);
+  assert.doesNotMatch(unknown.html, /This form is no longer open|This form expired|Open the form again|\/oauth\/human/, "never the name form's page or its restart");
 
   // THE NONCE AND THE ACCOUNT, JUDGED AS BEFORE: a wrong nonce is refused and spends nothing, and the right one then saves
   const checked = await open();
