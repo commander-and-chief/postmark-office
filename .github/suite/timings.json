@@ -402,7 +402,7 @@
   "test/oauth-client-check.test.mjs": 4.4,
   "test/oauth-store-outage.test.mjs": 7.2,
   "test/oauth.test.mjs": 4.8,
-  "test/office-keep-receipt.test.mjs": 96.6,
+  "test/office-keep-receipt.test.mjs": 173.6,
   "test/office-tick-split.test.mjs": 0.2,
   "test/one-bad-claim-refuses-alone.test.mjs": 6.8,
   "test/one-contract.test.mjs": 9.6,
