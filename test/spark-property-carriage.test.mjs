@@ -116,25 +116,31 @@ test("POS-1583: a recounting the record's one line cannot keep is refused by fie
   const r = S.carriedProperties("spark", { recounting: ALBUM, experienced_at: "2026-12-13" }, SPARK_PROPS);
   assert.equal(r.refused?.code, 422, "refused, never written to be lost");
   assert.equal(r.refused.defect, "properties.recounting would not read back whole from the town's record: a line break ends the field", "the field stays named");
-  assert.equal(r.refused.hint, "a recounting is kept as one line for now: join your paragraphs with a space or a ¶",
-    `POS-1583 part 3: "a recounting is kept as one line for now: join your paragraphs with a space or a ¶"`);
+  // every cause the album's shape has, in ONE hint (the defect keeps recordLoss's first reason, unchanged)
+  assert.equal(r.refused.hint, "a recounting is kept as one line for now: join your paragraphs with a space or a ¶; "
+    + "recounting can't keep a # for now: in an address, leave off the # and everything after it in that address; "
+    + "take the spaces off the start and end of recounting",
+    `POS-1583 part 3: "a recounting is kept as one line for now: join your paragraphs with a space or a ¶", and every other cause beside it`);
   // the control: the World's own reader really does not give this recounting back (so the refusal is not over-cautious)
   const back = fold.parseRecord(markRecord({ kind: "spark", by: "a", date: "2026-12-13", recounting: ALBUM }, "b"), "x.md");
   assert.notEqual(back.recounting, ALBUM);
-  // the hint follows the reason recordLoss gave, one at a time, and names the field
+  // the hint names the field and each cause the text has: one alone, or several joined
   const each = [
     ["recounting", "one\ntwo", /^a recounting is kept as one line for now: join your paragraphs with a space or a ¶$/],
-    ["recounting", "one\r\ntwo", /^a recounting is kept as one line for now/],
+    ["recounting", "one\r\ntwo", /^a recounting is kept as one line for now: join your paragraphs with a space or a ¶$/],
     ["image_prompt", "one\ntwo", /^image_prompt is kept as one line for now: join its lines with a space$/],
-    ["recounting", "see https://example.org/x#y", /^recounting can't keep a # for now: send it without the #$/],
-    ["picture", "https://example.invalid/a.jpg#frag", /^picture can't keep a # for now/],
+    ["recounting", "see https://example.org/x#y", /^recounting can't keep a # for now: in an address, leave off the # and everything after it in that address$/],
+    ["picture", "https://example.invalid/a.jpg#frag", /^picture can't keep a # for now: in an address, leave off the # and everything after it in that address$/],
+    ["recounting", "we sang #3 twice", /^recounting can't keep a # for now: leave out the #$/],
+    ["recounting", "we sang #3 at https://example.org/x#y", /^recounting can't keep a # for now: in an address, leave off the # and everything after it in that address, and leave out any other #$/],
     ["recounting", " padded ", /^take the spaces off the start and end of recounting$/],
+    ["image_prompt", " one\ntwo", /^image_prompt is kept as one line for now: join its lines with a space; take the spaces off the start and end of image_prompt$/],
   ];
   for (const [k, v, re] of each) {
     const got = S.carriedProperties("spark", { [k]: v }, SPARK_PROPS).refused;
     assert.match(got?.defect ?? "", new RegExp(`^properties\\.${k} would not read back whole`), `${k}: ${JSON.stringify(v)} is refused by field`);
     assert.match(got.hint, re, `${k}: ${JSON.stringify(v)}`);
-    assert.doesNotMatch(got.hint, /send the value in a form that line keeps/, "not the old guess-it-yourself hint");
+    assert.doesNotMatch(got.hint, /send the value in a form that line keeps|without the #/, "not the old guess-it-yourself hint, and never 'delete the #'");
   }
   // a loss part 3 does not speak to keeps the general hint, unchanged
   assert.equal(S.carriedProperties("spark", { image_prompt: "2026" }, SPARK_PROPS).refused.hint,
@@ -146,6 +152,31 @@ test("POS-1583: a recounting the record's one line cannot keep is refused by fie
   const text = markRecord({ kind: "spark", by: "a", date: "2026-12-13", ...c.fields }, "b");
   assert.match(text, new RegExp(`^recounting: ${safe.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`, "m"), "written bare, as today");
   assert.equal(fold.parseRecord(text, "x.md").recounting, safe, "and read back whole by the World's reader");
+});
+
+// POS-1583 part 3, the Truey's walk (#1468 review, finding 1): a resident follows the hint LITERALLY, and in ONE re-send. Deleting an
+// address's `#` alone glues its fragment on (x#y → xy) and the door accepts the damaged link, so the hint must say to leave off the
+// fragment; and every cause is named at once, so one corrected send is accepted.
+test("POS-1583: the hint, followed as written, leads in one send to an accepted recounting whose address keeps its path and loses only its fragment", () => {
+  const ADDRESS = "Pictures at https://example.org/x#y if you want them.";
+  const first = S.carriedProperties("spark", { recounting: ADDRESS }, SPARK_PROPS).refused;
+  assert.match(first.hint, /in an address, leave off the # and everything after it in that address/);
+  // the walk, by hand: "leave off the # and everything after it in that address"
+  const walked = "Pictures at https://example.org/x if you want them.";
+  const ok = S.carriedProperties("spark", { recounting: walked }, SPARK_PROPS);
+  assert.deepEqual(ok, { fields: { recounting: walked } }, "accepted");
+  assert.match(ok.fields.recounting, /https:\/\/example\.org\/x /, "the address without its fragment");
+  assert.doesNotMatch(ok.fields.recounting, /example\.org\/xy/, "never the glued address");
+  // the control: the old hint's walk ("send it without the #") WAS accepted, with the damaged address: why the words matter
+  assert.ok(S.carriedProperties("spark", { recounting: "Pictures at https://example.org/xy if you want them." }, SPARK_PROPS).fields);
+
+  // the album, every cause fixed from the one hint, in one send
+  const ALBUM = "  We three sat at one small table.\n\nThe second paragraph, with https://example.org/x#y in it.\n\nAnd the third.  ";
+  const hint = S.carriedProperties("spark", { recounting: ALBUM }, SPARK_PROPS).refused.hint;
+  for (const cause of [/join your paragraphs with a space or a ¶/, /in an address, leave off the # and everything after it/, /take the spaces off the start and end/])
+    assert.match(hint, cause, "every cause in the first refusal");
+  const once = "We three sat at one small table. ¶ The second paragraph, with https://example.org/x in it. ¶ And the third.";
+  assert.deepEqual(S.carriedProperties("spark", { recounting: once }, SPARK_PROPS), { fields: { recounting: once } }, "accepted on the first corrected send");
 });
 
 // ── a spark draft, on the household-private road (007's row policy) and out of the public export ──

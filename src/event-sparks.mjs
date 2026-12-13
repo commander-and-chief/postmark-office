@@ -114,7 +114,7 @@ export function carriedProperties(klass, properties, own, { spark = klass === SP
       return no(`class ${klass} has no property "${k}"`, names.size ? `its own properties: ${[...names].sort().join(", ")}` : `class ${klass} declares no properties of its own in the law`);
     if (v === undefined || v === null || v === "") continue; // nothing to write: the record writes no empty line (mark-record § markRecord)
     const lost = recordLoss(v);
-    if (lost) return no(`properties.${k} would not read back whole from the town's record: ${lost}`, recordLossHint(k, lost));
+    if (lost) return no(`properties.${k} would not read back whole from the town's record: ${lost}`, recordLossHint(k, lost, v));
     fields[k] = v;
   }
   return { fields };
@@ -160,13 +160,27 @@ export function recordLoss(v) {
  * keeping a paragraph needs the World's reader to change; until it does, the hint tells a resident plainly what to send instead.
  * The law puts no cap on a recounting ("No length, age or span cap is ruled beyond the headline's", World LOGOS/classes.md §
  * The spark); this is the store's limit, said as one. `lost` is recordLoss's own reason; any other reason keeps the general hint.
+ *
+ * EVERY CAUSE, IN ONE HINT. recordLoss names only the first reason (the defect keeps it, unchanged); the hint reads the text `v` for
+ * all three, so a resident fixes them in one send. A `#` inside a web address is its fragment: the address works without the `#`
+ * and what follows it, while deleting the `#` alone would glue the fragment on and point the link somewhere else.
  */
 export const RECOUNTING_ONE_LINE = "a recounting is kept as one line for now: join your paragraphs with a space or a ¶";
-export function recordLossHint(field, lost) {
-  if (lost === LOSS_LINE_BREAK) return field === "recounting" ? RECOUNTING_ONE_LINE : `${field} is kept as one line for now: join its lines with a space`;
-  if (lost === LOSS_HASH) return `${field} can't keep a # for now: send it without the #`;
-  if (lost === LOSS_SPACES) return `take the spaces off the start and end of ${field}`;
-  return "the record is one line per field (the World's marks-fold.mjs § parseRecord); send the value in a form that line keeps, or leave it out";
+const ADDRESS_FRAGMENT = /(https?:\/\/[^\s#]*)#\S*/g;
+export function recordLossHint(field, lost, v) {
+  if (![LOSS_LINE_BREAK, LOSS_HASH, LOSS_SPACES].includes(lost) || typeof v !== "string") {
+    return "the record is one line per field (the World's marks-fold.mjs § parseRecord); send the value in a form that line keeps, or leave it out";
+  }
+  const parts = [];
+  if (/[\r\n]/.test(v)) parts.push(field === "recounting" ? RECOUNTING_ONE_LINE : `${field} is kept as one line for now: join its lines with a space`);
+  if (v.includes("#")) {
+    const inAddress = new RegExp(ADDRESS_FRAGMENT.source).test(v);
+    const elsewhere = v.replace(ADDRESS_FRAGMENT, "$1").includes("#");
+    const address = "in an address, leave off the # and everything after it in that address";
+    parts.push(`${field} can't keep a # for now: ${inAddress && elsewhere ? `${address}, and leave out any other #` : inAddress ? address : "leave out the #"}`);
+  }
+  if (v !== v.trim()) parts.push(`take the spaces off the start and end of ${field}`);
+  return parts.join("; ");
 }
 
 /** The ruled no-conversation extent (WLD-173 Q1, Darko 09:37 EST: "an extent locked at 60 radius (base earshot)"). */
