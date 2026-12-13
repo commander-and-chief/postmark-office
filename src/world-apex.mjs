@@ -826,7 +826,8 @@ export function standingDoorHint(action) {
 let walkHandlerForTest = null;
 export const __setWalkHandlerForTest = (fn) => { walkHandlerForTest = typeof fn === "function" ? fn : null; };
 const DISPATCH = {
-  say: { tool: "world_say", run: (args, key) => worldSay(args, key) },
+  // POS-1549: the trusted town roll the door handed the apex (`ctx.roll`) rides to the say's witness stamp
+  say: { tool: "world_say", run: (args, key, ctx) => worldSay(args, key, { roll: ctx?.roll ?? null }) },
   walk: { tool: "world_walk", run: (args, key) => walkHandlerForTest ? walkHandlerForTest(args, key) : walkViaOffice(WORLD_CLONE, args, key) },
   "leave-mark": { tool: "world_leave_mark", run: (args, key) => leaveMarkViaOffice(WORLD_CLONE, args, key) },
   // The revision family's second verb (founder-ruled 2026-08-19). Amend needs
@@ -3356,6 +3357,9 @@ export const __actLookReadForTest = actLookRead;
 
 async function apexDo(args, key, ctx = {}) {
   const action = String(args.do ?? "").trim();
+  // POS-1549: the door's trusted town roll, named here because the act's own context below (`const ctx`, the arena's)
+  // shadows the door's; it rides that context to the handler, and the say's witness stamp reads it
+  const doorRoll = ctx.roll ?? null;
 
   // ── the actor seam ────────────────────────────────────────────────────────
   // Resolved BEFORE the standpoint is computed, because who is acting decides
@@ -3720,6 +3724,7 @@ async function apexDo(args, key, ctx = {}) {
         db: store.db, spineIds, handle: standingHandle(args, key),
         household: houseOf(standingHandle(args, key)),
         crossing: currentCrossing(), witnessStamp, nowMs: Date.now(),
+        roll: doorRoll, // POS-1549: see apexDo's head
       };
       // ── THE HAND, NOT A FLAG (2026-08-27) ─────────────────────────────────
       //
@@ -3764,7 +3769,7 @@ async function apexDo(args, key, ctx = {}) {
         // and the feet the record names stay the same feet.
         const { handle: orientingHandle, ...humanFields } = fields;
         const withWhom = acting?.with ?? orientingHandle;
-        result = await worldSayHuman({ ...humanFields, ...(withWhom ? { with: withWhom } : {}) }, key);
+        result = await worldSayHuman({ ...humanFields, ...(withWhom ? { with: withWhom } : {}) }, key, { roll: ctx?.roll ?? null }); // POS-1549
       } else {
         // `__seated_ground` rides beside the hand, and only the apex can put it
         // there: seating is the admitted calculus's answer (scope and all), and
