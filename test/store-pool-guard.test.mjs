@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { endianness, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 
 import { startStore } from "./helpers/embedded-store.mjs";
 import {
@@ -91,19 +91,15 @@ test("a pool connection's kernel keepalive timer is the initial delay, not the k
   let client = null;
   try {
     client = await pool.connect();
-    const { localAddress, localPort, remoteAddress, remotePort } = client.connection.stream;
-    // THIS CLIENT'S OWN SOCKET, by its whole connection and its state (POS-1423 CI, run 47938226953: matching the local
-    // port alone took the first row with that port, a TIME_WAIT left by an earlier connection on the same ephemeral port,
-    // and read its timer 3). /proc/net/tcp spells an IPv4 address as the 32-bit word in host byte order, then :port, in hex.
-    const procAddr = (ip, p) => {
-      const octets = ip.split(".").map((o) => Number(o).toString(16).toUpperCase().padStart(2, "0"));
-      return `${(endianness() === "LE" ? octets.reverse() : octets).join("")}:${p.toString(16).toUpperCase().padStart(4, "0")}`;
-    };
-    const mine = readFileSync("/proc/net/tcp", "utf8").split("\n").slice(1)
+    const port = client.connection.stream.localPort;
+    const hex = (n) => n.toString(16).toUpperCase().padStart(4, "0");
+    // THIS CONNECTION'S ROW, NOT ANY ROW WITH ITS PORT: /proc/net/tcp also holds the sockets other tests in this shard closed a moment ago,
+    // and a TIME_WAIT row (timer 3) on the same ephemeral local port is not this socket. So the row is the one whose local port is the
+    // client's, whose peer is this test's server, and whose state is ESTABLISHED (01).
+    const row = readFileSync("/proc/net/tcp", "utf8").split("\n").slice(1)
       .map((l) => l.trim().split(/\s+/))
-      .filter((f) => f[1] === procAddr(localAddress, localPort) && f[2] === procAddr(remoteAddress, remotePort) && f[3] === "01"); // 01: ESTABLISHED
-    assert.equal(mine.length, 1, `the client socket (${localAddress}:${localPort} -> ${remoteAddress}:${remotePort}) is in /proc/net/tcp once, established`);
-    const [row] = mine;
+      .find((f) => f[1]?.endsWith(`:${hex(port)}`) && f[2]?.endsWith(`:${hex(server.address().port)}`) && f[3] === "01");
+    assert.ok(row, `the client socket (port ${port}) is in /proc/net/tcp`);
     const [timer, ticks] = row[5].split(":").map((x) => parseInt(x, 16));
     assert.equal(timer, 2, "the socket's running timer is the keepalive timer");
     assert.ok(ticks > 0 && ticks <= 1_100, `the first probe is due in ${ticks / 100} s; the kernel default would be 7200 s`);

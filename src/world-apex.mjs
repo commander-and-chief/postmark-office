@@ -1273,6 +1273,22 @@ export function parseEnvelope(args) {
   return envelope;
 }
 
+/**
+ * ONE ACTOR PER CALL (POS-1394): the refusal for a resident's act that names two DIFFERENT residents, one as `handle` beside `do` and one inside
+ * `args`. Pure and exported so the boundary every act shares is testable without standing a fixture where each act is afforded. `null` when the call
+ * names at most one resident, or the same resident twice (padding trimmed, never re-cased), or is a human-companioned act (`actor`, which binds its
+ * own way). The 422 names both residents and where the handle belongs; `handles` carries them as a field.
+ */
+export function twoResidentsRefusal({ action, args = {}, envelope = null, actor = null }) {
+  if (actor) return null;
+  const named = (v) => (typeof v === "string" ? v.trim() : "");
+  const top = named(args.handle), inner = envelope && typeof envelope === "object" ? named(envelope.handle) : "";
+  if (!top || !inner || top === inner) return null;
+  return bounce(422, `this call names two different residents: "${top}" beside do and "${inner}" inside args`,
+    `an act has one actor, named once, as handle beside do and outside args — world { do: "${action}", handle: "${top}" (or "${inner}"), args: { … } }, with no handle inside args. Nothing was done.`,
+    { handles: [top, inner] });
+}
+
 // ── reading the store ───────────────────────────────────────────────────────
 
 export function openStore() {
@@ -1792,7 +1808,9 @@ export async function groundWithinReach(oriented, key = null) {
       const p = placeOf(r.id, view, mark);
       if (p?.[HELD_BY] != null) continue;
       // a drop since the last printout stands where it was set down, and prints there; one from before
-      // the first printout keeps the POS-138 words (whereThingStands); anything else stands where canon has it
+      // the first printout is placed by whereThingStands; anything else stands where canon has it. The row
+      // (groundRow) carries the place, its source and any holder, never `says`, so the owner's word that only
+      // words `says` (POS-1294, `ownershipOf`) is not asked here: thingStandsBlock, which prints it, passes it
       const stands = p?.source === "set-down" && !p.before_printout
         ? { where: p.at, source: "set-down", says: "set down here; the settlement prints it here" }
         : await hold.whereThingStands(r.id, {
@@ -3236,6 +3254,11 @@ export async function dispatchCreatureVerb(action, args, key, { kept = null, doo
     ...(action === SPEAK_FOR ? ["resident", "text", "tempts"] : [])]);
   const unknown = Object.keys(envelope ?? {}).filter((k) => !(k in declared) && !doorOwn.has(k));
   if (unknown.length) return bounce(422, `world_creature does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
+  // ONE ACTOR PER CALL (POS-1394): this early route flattens the envelope over the top level just as the ordinary path does, so the same refusal
+  // applies here, after the checks above and before the merge, the retry key and the door. (apexDo has already refused a human-companioned act before
+  // it comes here, so no actor is passed.) It does not orient first; the ordinary path's own guard is untouched.
+  const twoResidents = twoResidentsRefusal({ action, args, envelope });
+  if (twoResidents) return twoResidents;
   const { do: _d, telling: _t, args: _e, read_shape: _s, ...rest } = args;
   const fields = envelope && typeof envelope === "object" ? { ...rest, ...envelope } : { ...rest };
   const done = { did: action, via: "in sight", from: "the-town/creature", dispatched_to: "world_creature" };
@@ -3611,6 +3634,17 @@ async function apexDo(args, key, ctx = {}) {
             ...(guessed ? { did_you_mean: Object.fromEntries(Object.entries(near).map(([k, g]) => [k, g.fields])) } : {}) });
       }
     }
+
+    // ── ONE ACTOR PER CALL (POS-1394; Darko, 2026-12-06, POS-1360/a: "Ship the hint; fix the quirk as its own hotfix") ──
+    // The standpoint above was oriented as the TOP-LEVEL handle, and the flattening below lays the envelope over the top level, so a call that
+    // named a different resident inside `args` had its act handed to THAT resident while it was oriented as the other (the walk's pinned
+    // witness: top-level beta, nested gamma, the walk door handed gamma). Every resident act shares this path (say, take, give, enter, walk, …),
+    // so the conflict is refused here, once, after the name/type/held-resident checks and the envelope's own unknown-field check have spoken (their
+    // order is unchanged) and before anything dispatches: two different residents named is a malformed call, not a choice for the office to make.
+    // The same resident in both places is not a conflict. A human-companioned act (`as:`) binds its actor its own way and is not touched; reads and
+    // their target selectors are not acts and never reach here.
+    const twoResidents = twoResidentsRefusal({ action, args, envelope, actor });
+    if (twoResidents) return twoResidents;
 
     // The dispatch maps to the EXISTING implementation. `do`, `telling` and the
     // envelope wrapper are stripped; the envelope's fields (or, pre-envelope,
@@ -4319,8 +4353,9 @@ async function explainClassOr(path, bounced) {
   // no store is an outage, not the reader's mistake: 503, never the grammar's 422
   if (!store.db) return bounce(503, `the class layer cannot be read: ${store.unavailable}`, "explain: on a path still answers; a class answers once the world store has loaded");
   const answer = explainClass(store.db, path);
-  // the three passage classes say who else makes them (WLD-21, G6's words)
-  if (answer) return (await import("./admin-role.mjs")).withAdminMakers(answer);
+  // the three passage classes say who else makes them (WLD-21, G6's words); door, and what extends it, says it is the
+  // town's for making and for amending (POS-1238, WLD-253), by the World's own isDoorClass over the office's class graph
+  if (answer) return (await import("./door-class.mjs")).withDoorMakers(await (await import("./admin-role.mjs")).withAdminMakers(answer));
   const near = nearestClasses(store.db, path);
   return { ...bounced,
     defect: `nothing here is called "${path}", and no class is either`,
@@ -4608,7 +4643,7 @@ const APEX_INPUT_SCHEMA = { type: "object", properties: {
     // WLD-187 (POS-844 call 4): the spectator look. Not an act's own `args.at`; this is the call's own word.
     at: { type: ["string", "object"], description: "LOOK FROM somewhere as nobody — a mark or place name (as find: takes it), or \"x,y\" in metres. The answer is the compact read there: now, view, who and heard. You are not standing there: you are not in who, nothing is recorded and there is no can, so it never acts and never reads an action. It stands alone (no do:, read:, mark:, find:…). A name that matches none or several answers with find:'s hits, never a guess." },
     with_image: { type: "boolean", description: "with mark:, also bring that mark's picture back as image bytes if it has one and it fits under the inline cap. The url rides in the answer either way; this only decides whether the office spends the bytes." },
-    handle: { type: "string", description: "which of YOUR residents acts (omit if your key holds one; a multi-resident key must name one)" },
+    handle: { type: "string", description: "which of YOUR residents acts (omit if your key holds one; a multi-resident key must name one). Name it once, here beside do: an act that also puts a DIFFERENT handle inside args is refused, naming both, and nothing is done; the same resident in both places is accepted" },
     // WLD-26 (ruled in Sitting B, 2026-10-19 17:48): the outsider lens.
     lens: { type: "string", enum: ["outsider"], description: "lens: \"outsider\" reads the world as a stranger sees it, as if your household owned nothing: a closed place you have not entered shows only its own mark, even when what is inside is yours, and the reach and the telling follow. Read-only; it rides the bare read and its mark:, find: and investigate: focuses, never do: or read:. Omit it for your own sight." },
     // `as:`/`beside:` joined the schema 2026-08-28. The actor seam (apexDo →

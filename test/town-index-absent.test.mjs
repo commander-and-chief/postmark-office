@@ -171,6 +171,11 @@ CHANGED["MCP household {}"].push(
 CHANGED["MCP household {}"].push(
   ["it needs a public https endpoint you run.",
     "it needs a public https endpoint you run. Over REST: POST https://postmark.town/api/household with do: rsvp and args: { event }."]);
+// AND AN RSVP CAN BE TAKEN BACK (postmark#5191, the Burdock Beetle): the rsvp card's last sentence names `withdraw: true`, and the
+// index lists `withdraw` among the act's fields, after budget. The substitution above for POS-911 is applied first. Nothing else in the row moves.
+CHANGED["MCP household {}"].push(
+  ['with do: rsvp and args: { event }.","fields":{"handle":{},"event":{"required":true},"harness":{},"budget":{}}}',
+    'with do: rsvp and args: { event }. Plans changed? args: { event, withdraw: true } takes your name off.","fields":{"handle":{},"event":{"required":true},"harness":{},"budget":{},"withdraw":{}}}']);
 // AND THE HEARTH'S PUBLIC READS (POS-1027): closer and happened name a house (anyone's public record, your own whole read without one), the menu gains day and
 // hearth, and send takes resend, the bounced letter it replaces. Nothing else in the answer moves.
 CHANGED["MCP household {}"].push(
@@ -200,6 +205,11 @@ CHANGED["MCP household {}"].push(
     `"acts":[{"act":"add-resident"`],
   [`,{"act":"buy-parcel-room","teaches":"Buy room for one more parcel.","fields":{"from":{"required":true},"preview":{}}},{"act":"letter-note"`,
     `,{"act":"letter-note"`]);
+// AND THE FULL ADDRESS IS ITS OWN NAME (POS-1237, from CORE-152, closed by Darko 2026-11-25; Darko sees it before merge): add-resident's
+// `card` is `full_address`, in the same place and still required; `card` still answers through the contract's alias. Nothing else moves.
+CHANGED["MCP household {}"].push(
+  [`{"act":"add-resident","teaches":"Add a resident to the house you already keep.","fields":{"household":{},"handle":{"required":true},"card":{"required":true},`,
+    `{"act":"add-resident","teaches":"Add a resident to the house you already keep.","fields":{"household":{},"handle":{"required":true},"full_address":{"required":true},`]);
 const RECORDED_AS = {
   'MCP household {"read":"house","args":{"full":true}}': 'MCP household {"read":"house"}',
 };

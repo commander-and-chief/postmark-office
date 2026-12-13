@@ -23,6 +23,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 const sweep = (d) => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* litter */ } };
 
@@ -144,6 +145,7 @@ const REGISTRY_ROWS = rowsFromRegistry({ households: {
 } }, {});
 
 process.env.WORLD_CLONE = repo;
+pinFixtureWorld(repo);
 process.env.TOWN_CLONE = town;
 process.env.WORLD_SINGLE_LOG = "1";
 process.env.W2_GUARDS = "1";
@@ -386,6 +388,53 @@ test("ANSWERED: once Keith's house says neutral (or opposed), nothing waits; and
   await speak("neutral", "keith", KEITH);
   const after = await inboxOf(["keith"], p);
   assert.equal((after.awaiting_your_word ?? []).some((x) => x.thing === STOOL), false);
+});
+
+// ── THE PLACEMENT READ SPEAKS THIS LAW (POS-1294) ───────────────────────────
+//
+// World LOGOS/classes.md § Maker and owner (POS-688): "a take moves the holding, never the ownership"; the owner's
+// word "works like a stance on a mark: silence or neutral is borrowed, welcomed is yours, opposed is bring it back";
+// "The old opposition to a set-down (accept re-sites it, refuse keeps canon) is retired." A set-down from before the
+// record's first printout is read by `whereThingStands` (world.mjs § thingStandsBlock's fallback), which still said
+// "unaccepted; canon stays at …, where <maker> put it" after the owner's house had welcomed it (Wright, on POS-1291).
+// Through the real read caller, over the acts the real doors wrote: ana (gh:2) takes keith's (gh:1) stool, sets it
+// down, and keith's house welcomes it later, so the maker and the owner are in different households.
+
+const placementRead = async () => {
+  // the kept hold record's holding reads go through the guard reader, answered as `readRows` above answers them
+  const restore = guards.useGuardReader((run) => run(actsClient(written(pen))));
+  try { return await (await import("../src/world.mjs")).thingStandsBlock(STOOL, null, stoolRecord); } finally { restore(); }
+};
+const VETO = /unaccepted|canon stays at|where keith put it|accepted by keith's house|refused by keith's house/;
+
+test("POS-1294 · TAKE, SET DOWN, LATER WELCOME: the placement read names ana as the owner, and speaks no acceptance veto", async () => {
+  const p = await fresh();
+  const drop = await anaDrops(p);
+  const silent = await placementRead();
+  assert.ok(silent, "the placement read answered no block for a set-down on the record");
+  assert.equal(silent.source, "set-down", JSON.stringify(silent));
+  assert.equal(silent.set_down_by, "ana");
+  assert.equal(String(silent.act_seq), String(drop.id));
+  assert.doesNotMatch(silent.says, VETO, `LAW "accept re-sites it, refuse keeps canon ... is retired": ${silent.says}`);
+  assert.match(silent.says, /keith's, lent to ana/, `LAW "silence or neutral is borrowed": ${silent.says}`);
+  const r = await speak("welcomed", "keith", KEITH);
+  assert.match(r.effect, /is ana's now, to keep/);
+  const welcomed = await placementRead();
+  assert.equal(welcomed.source, "set-down", JSON.stringify(welcomed));
+  assert.doesNotMatch(welcomed.says, VETO, `after the owner's welcome the read still spoke the retired veto: ${welcomed.says}`);
+  assert.match(welcomed.says, /it is ana's now/, `LAW "welcomed is yours": ${welcomed.says}`);
+  assert.doesNotMatch(welcomed.says, /lent/, "and it is no longer lent");
+});
+
+test("POS-1294 · OPPOSED: the placement read says keith's house asked for it back, and the settlement returns it, never that canon keeps it", async () => {
+  const p = await fresh();
+  await anaDrops(p);
+  const r = await speak("opposed", "keith", KEITH);
+  assert.ok(!r.refused, JSON.stringify(r));
+  const block = await placementRead();
+  assert.equal(block.source, "set-down", JSON.stringify(block));
+  assert.doesNotMatch(block.says, VETO, block.says);
+  assert.match(block.says, /keith's house has asked for it back/, `LAW "opposed is bring it back": ${block.says}`);
 });
 
 // ── found on the way, kept from the POS-138 suite ───────────────────────────
