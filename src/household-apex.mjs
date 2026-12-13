@@ -1423,7 +1423,13 @@ async function householdGlance(args, key, ctx) {
   const since = typeof args.since === "string" && args.since.trim() !== "" ? decodeCursor(args.since) : null;
   if (args.since != null && args.since !== "" && !since)
     return bounce(422, "since: takes the cursor your last glance handed you", 'pass the `cursor` field from your last household { read_shape: "v2" } back as since: — it looks like "c1.260.1792022882579."');
-  if (!key?.household) {
+  // A SIGNED-IN VISITOR CARRIES A LABEL, NOT A HOUSE (POS-1576; Jetto, 2026-12-13: "a signed-in sign-in with no handles gets the v2
+  // visitor answer, `tier: visitor` with the join's next step, the same as the Maddox House's read got, on every household read
+  // shape"). The sign-in's resolvers (oauth.mjs § oauthLookup, § keyLookup) give an account with no household `visitor: true`, no
+  // handles, and its login in `household`, so `!key.household` alone let a visitor through to the house lookup, which refused
+  // "which household?" (house-bundle.mjs § houseMembers). The visitor flag is the resolver's own word; a key that holds a house
+  // never carries it.
+  if (!key?.household || key.visitor === true) {
     // A berth, a visitor or no key has no house to glance at: the standing is the answer.
     return { ...(await householdStanding(key, ctx)), note: "the house's glance is a household's; this key holds none yet", read_shape: "v2" };
   }
