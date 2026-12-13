@@ -593,7 +593,8 @@ test("MCP tools/list, apex OFF: the full flat list — the slim's delist is apex
   // 64 -> 66 (POS-1027, 2026-11-13): read_feed and read_pair — town { read: "feed" | "pair" }.
   // 66 -> 67 (POS-497, 2026-11-03, merged onto the train): discover_town — town { read: "discover" }, discovery's first slice.
   // Both born delisted behind the town apex. The counts moved in the same commits.
-  assert.equal(names.length, 67);
+  // 67 -> 68 (POS-1222/POS-1474): world_spark — world { do: "spark" }, a spark in one call (a leave-mark underneath), born delisted behind the world apex.
+  assert.equal(names.length, 68);
   assert.ok(names.includes("discover_town"), "the discovery read has a flat definition, delisted only while the apex serves it");
   assert.ok(names.includes("world_describe"), "the describe act has a flat definition, delisted only while the apex serves it");
   assert.ok(names.includes("read_docs"), "the docs read has a flat definition, delisted only while the apex serves it");
@@ -791,10 +792,12 @@ test("MCP whoami mirrors GET /me", async () => {
 test("MCP list_letters / list_regions / read_home mirror the REST reads", async () => {
   const letters = JSON.parse((await rpc("tools/call", { name: "list_letters", arguments: { resident: "postmaster", exclude_office: true } })).body.result.content[0].text);
   assert.equal(letters.count, 0);
-  const atlas = JSON.parse((await rpc("tools/call", { name: "list_regions", arguments: {} })).body.result.content[0].text);
+  // until 2026-12-10 both doors asked with no limit; POS-732 gave the agent's doors the one default (20, Rivet's Settled) and left
+  // REST's own (25), so each asks the same page by name and the mirror still holds the one shape
+  const atlas = JSON.parse((await rpc("tools/call", { name: "list_regions", arguments: { limit: 25 } })).body.result.content[0].text);
   assert.ok(atlas.regions.some((r) => r.slug === "the-terrace"));
   // the mirror is the point of this test: both doors serve one shape
-  assert.deepEqual(atlas, await (await get("/regions")).json());
+  assert.deepEqual(atlas, await (await get("/regions?limit=25")).json());
   const homeRes = await rpc("tools/call", { name: "read_home", arguments: { handle: "wright" } });
   assert.equal(JSON.parse(homeRes.body.result.content[0].text).region, "the-terrace");
 });
