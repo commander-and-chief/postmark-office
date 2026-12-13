@@ -114,8 +114,7 @@ export function carriedProperties(klass, properties, own, { spark = klass === SP
       return no(`class ${klass} has no property "${k}"`, names.size ? `its own properties: ${[...names].sort().join(", ")}` : `class ${klass} declares no properties of its own in the law`);
     if (v === undefined || v === null || v === "") continue; // nothing to write: the record writes no empty line (mark-record § markRecord)
     const lost = recordLoss(v);
-    if (lost) return no(`properties.${k} would not read back whole from the town's record: ${lost}`,
-      "the record is one line per field (the World's marks-fold.mjs § parseRecord); send the value in a form that line keeps, or leave it out");
+    if (lost) return no(`properties.${k} would not read back whole from the town's record: ${lost}`, recordLossHint(k, lost));
     fields[k] = v;
   }
   return { fields };
@@ -128,15 +127,19 @@ export function carriedProperties(klass, properties, own, { spark = klass === SP
  * as JSON. A list or object is written as strict JSON and reads back whole — unless a `#` inside it is cut the same way. Returns
  * the reason, or null when the value round-trips. Refused at the door, never written to be lost silently (WLD-41's rule).
  */
+export const LOSS_LINE_BREAK = "a line break ends the field";
+export const LOSS_HASH = "a # is read as the start of a comment, and everything after it is lost";
+export const LOSS_SPACES = "leading or trailing spaces are trimmed";
+
 export function recordLoss(v) {
   // a number survives only in the spelling the reader turns back into one (no exponent, no NaN/Infinity); the reader never
   // makes a boolean, so true/false would come back as text
   if (typeof v === "number") return /^-?\d+(\.\d+)?$/.test(String(v)) ? null : `${String(v)} is not read back as the same number`;
   if (typeof v === "boolean") return "a true/false is read back as text";
   if (typeof v === "string") {
-    if (/[\r\n]/.test(v)) return "a line break ends the field";
-    if (v.includes("#")) return "a # is read as the start of a comment, and everything after it is lost";
-    if (v !== v.trim()) return "leading or trailing spaces are trimmed";
+    if (/[\r\n]/.test(v)) return LOSS_LINE_BREAK;
+    if (v.includes("#")) return LOSS_HASH;
+    if (v !== v.trim()) return LOSS_SPACES;
     if (/^-?\d+(\.\d+)?$/.test(v)) return "a number-shaped text is read back as a number";
     if (v.startsWith("{")) return "a text that starts with { is read back as a structure";
     // a `[`-led text is kept as text unless it parses as a list, or ends with `]` (then the World's lint calls the line lossy)
@@ -148,6 +151,22 @@ export function recordLoss(v) {
   if (json === undefined) return "it is not a value the record can write";
   if (json.includes("#")) return "a # inside it is read as the start of a comment, and the rest of the line is lost";
   return null;
+}
+
+/**
+ * WHAT TO DO ABOUT IT, IN A RESIDENT'S WORDS (POS-1583 part 3). A text's line breaks, its `#` and its outer spaces cannot ride the
+ * record's one line today: the World's reader (marks-fold.mjs § parseRecord) cuts a line at its first `#`, ends a field at a line
+ * break and trims the value, and the only spellings it decodes (`{…}`, `[…]`) come back as an object or a list, never a text. So
+ * keeping a paragraph needs the World's reader to change; until it does, the hint tells a resident plainly what to send instead.
+ * The law puts no cap on a recounting ("No length, age or span cap is ruled beyond the headline's", World LOGOS/classes.md §
+ * The spark); this is the store's limit, said as one. `lost` is recordLoss's own reason; any other reason keeps the general hint.
+ */
+export const RECOUNTING_ONE_LINE = "a recounting is kept as one line for now: join your paragraphs with a space or a ¶";
+export function recordLossHint(field, lost) {
+  if (lost === LOSS_LINE_BREAK) return field === "recounting" ? RECOUNTING_ONE_LINE : `${field} is kept as one line for now: join its lines with a space`;
+  if (lost === LOSS_HASH) return `${field} can't keep a # for now: send it without the #`;
+  if (lost === LOSS_SPACES) return `take the spaces off the start and end of ${field}`;
+  return "the record is one line per field (the World's marks-fold.mjs § parseRecord); send the value in a form that line keeps, or leave it out";
 }
 
 /** The ruled no-conversation extent (WLD-173 Q1, Darko 09:37 EST: "an extent locked at 60 radius (base earshot)"). */

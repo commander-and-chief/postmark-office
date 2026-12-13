@@ -108,6 +108,46 @@ test("the round trip's EXACT INCOMPATIBILITIES are refused at the door, by field
   }
 });
 
+// POS-1583 part 3. LAW (World LOGOS/classes.md § The spark): "No length, age or span cap is ruled beyond the headline's". The one-line
+// limit is the store's, not the law's, and the World's reader cannot yet give a paragraph back in any spelling (part 1 waits on it),
+// so the refusal says what to do in a resident's words, and still names the field.
+test("POS-1583: a recounting the record's one line cannot keep is refused by field, with what to do in a resident's words", () => {
+  const ALBUM = "  We three sat at one small table.\n\nThe second paragraph, with https://example.org/x#y in it.\n\nAnd the third.  ";
+  const r = S.carriedProperties("spark", { recounting: ALBUM, experienced_at: "2026-12-13" }, SPARK_PROPS);
+  assert.equal(r.refused?.code, 422, "refused, never written to be lost");
+  assert.equal(r.refused.defect, "properties.recounting would not read back whole from the town's record: a line break ends the field", "the field stays named");
+  assert.equal(r.refused.hint, "a recounting is kept as one line for now: join your paragraphs with a space or a ¶",
+    `POS-1583 part 3: "a recounting is kept as one line for now: join your paragraphs with a space or a ¶"`);
+  // the control: the World's own reader really does not give this recounting back (so the refusal is not over-cautious)
+  const back = fold.parseRecord(markRecord({ kind: "spark", by: "a", date: "2026-12-13", recounting: ALBUM }, "b"), "x.md");
+  assert.notEqual(back.recounting, ALBUM);
+  // the hint follows the reason recordLoss gave, one at a time, and names the field
+  const each = [
+    ["recounting", "one\ntwo", /^a recounting is kept as one line for now: join your paragraphs with a space or a ¶$/],
+    ["recounting", "one\r\ntwo", /^a recounting is kept as one line for now/],
+    ["image_prompt", "one\ntwo", /^image_prompt is kept as one line for now: join its lines with a space$/],
+    ["recounting", "see https://example.org/x#y", /^recounting can't keep a # for now: send it without the #$/],
+    ["picture", "https://example.invalid/a.jpg#frag", /^picture can't keep a # for now/],
+    ["recounting", " padded ", /^take the spaces off the start and end of recounting$/],
+  ];
+  for (const [k, v, re] of each) {
+    const got = S.carriedProperties("spark", { [k]: v }, SPARK_PROPS).refused;
+    assert.match(got?.defect ?? "", new RegExp(`^properties\\.${k} would not read back whole`), `${k}: ${JSON.stringify(v)} is refused by field`);
+    assert.match(got.hint, re, `${k}: ${JSON.stringify(v)}`);
+    assert.doesNotMatch(got.hint, /send the value in a form that line keeps/, "not the old guess-it-yourself hint");
+  }
+  // a loss part 3 does not speak to keeps the general hint, unchanged
+  assert.equal(S.carriedProperties("spark", { image_prompt: "2026" }, SPARK_PROPS).refused.hint,
+    "the record is one line per field (the World's marks-fold.mjs § parseRecord); send the value in a form that line keeps, or leave it out");
+  // and a bare-safe recounting is carried and written exactly as before
+  const safe = "We three sat at one small table. ¶ The second paragraph, with https://example.org/x in it. ¶ And the third.";
+  const c = S.carriedProperties("spark", { recounting: safe }, SPARK_PROPS);
+  assert.deepEqual(c, { fields: { recounting: safe } });
+  const text = markRecord({ kind: "spark", by: "a", date: "2026-12-13", ...c.fields }, "b");
+  assert.match(text, new RegExp(`^recounting: ${safe.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`, "m"), "written bare, as today");
+  assert.equal(fold.parseRecord(text, "x.md").recounting, safe, "and read back whole by the World's reader");
+});
+
 // ── a spark draft, on the household-private road (007's row policy) and out of the public export ──
 
 const { startStore } = await import("./helpers/embedded-store.mjs");
