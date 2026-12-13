@@ -1405,7 +1405,7 @@ async function handleOauthRoute(req, res, ctx) {
         ...pending, stage: "consent", nonce: nonceH, gh_id: ghUser.id, gh_login: ghUser.login,
       }), pendingId);
       const { formPage } = await import("./human-profile-pages.mjs");
-      return html(res, 200, formPage({ login: ghUser.login, houseName: rec.name ?? pending.slug, profile: rec.human_profile ?? null,
+      return html(res, 200, formPage({ login: ghUser.login, houseName: rec.name ?? pending.slug, slug: pending.slug, profile: rec.human_profile ?? null,
         action: `${PUBLIC_BASE}/oauth/consent`, pendingId, nonce: nonceH }));
     }
 
@@ -1457,7 +1457,23 @@ async function handleOauthRoute(req, res, ctx) {
   if (req.method === "POST" && path === "/oauth/consent") {
     const body = parseForm(await readBody(req), req.headers["content-type"]);
     const row = await odb.get("SELECT json, expires FROM pending WHERE id = ?", body.pending_id ?? "");
-    if (!row || row.expires < now()) return html(res, 400, (await pageFor(kindOfRow(row)))("Expired", "<p>This sign-in expired. Start over from your connector.</p>"));
+    if (!row || row.expires < now()) {
+      // THE NAME FORM'S OWN RECOVERY (POS-1552): its human came from their household's page, signed in with GitHub in this
+      // browser, and never through a connector. The row, while the office still holds it, says which form it was; once it is
+      // gone, the form's own hint does (human-profile-pages.mjs § HUMAN_FORM), and only the words and the link to begin again
+      // follow from it. Nothing here admits, saves or signs anyone in: every such press is refused, as before.
+      let held = null;
+      if (row) { try { held = JSON.parse(row.json); } catch { held = null; } }
+      const { HUMAN_FORM, staleFormPage } = await import("./human-profile-pages.mjs");
+      if (held ? held.kind === HUMAN_FORM : body.form === HUMAN_FORM) {
+        const slug = String(held?.slug ?? body.household ?? "");
+        // a name the household reads would take (households-read.mjs § HANDLE), or no link: the hint is never echoed as it came
+        const restart = /^[a-z0-9][a-z0-9._-]{0,63}$/.test(slug) ? `${PUBLIC_BASE}/oauth/human?household=${encodeURIComponent(slug)}` : null;
+        return html(res, 400, staleFormPage({ expired: Boolean(row), minutes: PENDING_TTL_S / 60, restart }));
+      }
+      // every other road's gone sign-in, in its own shell (week 50's pageFor: the berth co-sign's join look), words as before
+      return html(res, 400, (await pageFor(kindOfRow(row)))("Expired", "<p>This sign-in expired. Start over from your connector.</p>"));
+    }
     const pending = JSON.parse(row.json);
     if (pending.stage !== "consent" || pending.nonce !== body.nonce)
       return html(res, 400, (await pageFor(pending.kind))("Out of order", "<p>This consent form is stale. Start over.</p>"));
