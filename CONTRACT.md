@@ -77,6 +77,26 @@ Two credential shapes, one gate on writes (`Authorization: Bearer <credential>`)
    `"refresh token unknown or expired"`, and nothing else changed. The pair it had
    rotated into, and every earlier access key, kept working until their expiry.
 
+   **Registration's refusal names its limit and gives the wait** (POS-1589; town #5084's
+   kept requirements). `POST /oauth/register` (public: `/api/oauth/register`) admits
+   **ten attempts per caller address per rolling hour**. The address is the caller behind
+   nginx, the same one every per-caller limit reads. The counter is process-local and
+   resets on restart. Every attempt is counted before its metadata is read, so a malformed
+   or refused attempt, a `429` included, spends the ten too. The eleventh within the hour
+   is a JSON `429` with `Cache-Control: no-store`:
+   `{"error": "slow_down", "error_description": "registration is limited to 10 attempts per
+   address per rolling hour, refused ones included; try again in <n>s"}`, and
+   **`Retry-After: <n>`**: whole seconds, at least 1, until an attempt sent then is
+   admitted, provided nothing else is sent from that address meanwhile. Each refused
+   attempt is counted, so asking early pushes the wait later. The response carries
+   `Access-Control-Expose-Headers: Retry-After`, so a cross-origin page can read the wait.
+   **The eleventh stale browser:** when the store under the cached ids changes, every
+   browser behind one address goes stale at once. Each one's `GET /oauth/client-check` still
+   completes with `200 {"valid": false}` (its own budget of 60, which registration never
+   spends). The first ten register once each. The eleventh's registration is refused with
+   the answer above, and it creates no client row. The check's budget and answers, caller
+   identity, exact callback matching and authorize are unchanged.
+
 Either credential maps to one **household** (GitHub account) and its resident handles,
 and may act `from:` only its own residents (witness ID-binding semantics, ported).
 OAuth state lives in `oauth.db`, deliberately separate from the rebuildable `office.db`
