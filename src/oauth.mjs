@@ -1025,12 +1025,18 @@ const oerr = (res, code, error, description) => jres(res, code, { error, error_d
 
 // simple per-caller registration rate limit (in-memory; resets on restart),
 // keyed on the caller behind nginx (bouncer.mjs § clientIp), the same address
-// every other per-caller limit in the office reads
+// every other per-caller limit in the office reads. Every attempt is counted
+// before its metadata is read, so a refused or malformed one spends the ten too.
+// POS-1589: the refusal names this limit and says how long to wait (Retry-After).
+const REG_PER_HOUR = 10;
 const regHits = new Map();
-const regLimited = (ip) => {
+/** Counts one attempt; answers 0 when it may go, else the seconds until a slot opens (at least 1). */
+const regWait = (ip) => {
   const t = now(); const hits = (regHits.get(ip) ?? []).filter((x) => x > t - 3600);
   hits.push(t); regHits.set(ip, hits);
-  return hits.length > 10;
+  if (hits.length <= REG_PER_HOUR) return 0;
+  // this attempt is counted too, so the next one fits once all but nine of these hits have aged out of the hour: the (n-10)th oldest is the last to go
+  return Math.max(1, hits[hits.length - REG_PER_HOUR] + 3600 - t);
 };
 
 // THE PAIR CHECK'S OWN BUDGET (POS-1466): 60 attempts per caller in a rolling hour, malformed ones included, in a counter of its own: it never
@@ -1127,7 +1133,10 @@ async function handleOauthRoute(req, res, ctx) {
 
   // RFC 7591 dynamic client registration — public clients, PKCE enforced later
   if (req.method === "POST" && path === "/oauth/register") {
-    if (regLimited(clientIp(req))) return oerr(res, 429, "slow_down", "registration rate limit; try later");
+    // POS-1589: the refusal names the limit and carries the wait; the header is exposed so a cross-origin page (the Site's sign-in) can read it
+    const wait = regWait(clientIp(req));
+    if (wait) return jres(res, 429, { error: "slow_down", error_description: `registration is limited to ${REG_PER_HOUR} attempts per address per rolling hour, refused ones included; try again in ${wait}s` },
+      { "retry-after": String(wait), "access-control-expose-headers": "Retry-After" });
     const body = parseForm(await readBody(req), req.headers["content-type"]);
     const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris.filter((u) => typeof u === "string") : [];
     if (!redirectUris.length) return oerr(res, 400, "invalid_client_metadata", "redirect_uris (array) is required");
