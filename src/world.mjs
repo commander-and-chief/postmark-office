@@ -194,7 +194,10 @@ export async function planSparkLeave({ by, household, slug, body, at, extent, pr
       return { refused: { defect: "this office's World engine does not know the spark class yet", hint: "the event's spark waits for the World's class at the blessed ref (World #391); nothing was written" } };
     const c = carriedProperties("spark", properties, Object.keys(classOwnProperties("spark")), { spark: true });
     if (c.refused) return { refused: c.refused };
-    const clean = { slug, kind: "spark", at, extent, body: String(body).trim(), by, household, date: new Date().toISOString(), ...c.fields, stamps };
+    // a picture it carries is written as its image, as the leave door writes one (POS-1630; § sparkPictureAsImage)
+    const pic = await sparkPictureAsImage({ fields: c.fields, image: undefined, clear: undefined, amend: false, held: async (u) => !(await mediaHeldRefusal(u)) });
+    const clean = { slug, kind: "spark", at, extent, body: String(body).trim(), by, household, date: new Date().toISOString(), ...pic.fields,
+      ...(pic.image !== undefined ? { image: pic.image } : {}), stamps };
     const w = await sparkWorld();
     if (typeof w?.sp?.sparkProblems === "function") {
       const radiusM = typeof w.sp.sparkRadiusM === "function" ? w.sp.sparkRadiusM(marks) : null;
@@ -207,6 +210,33 @@ export async function planSparkLeave({ by, household, slug, body, at, extent, pr
     if (e?.defect) return { refused: { defect: e.defect, hint: e.hint } };
     throw e;
   }
+}
+
+/**
+ * A SPARK'S PICTURE IS WRITTEN AS ITS IMAGE (POS-1630; Darko 2026-12-14 on POS-1607: "picture is made old name and image becomes
+ * the main field", "with picture overriding image"). A spark declaration that supplies `properties.picture`, the older callers'
+ * name, has it written to the mark's own `image` when it is a picture the image field takes: on the town's media host, as sent, and
+ * held (`held`, the door's own ledger check). The picture overrides an image sent beside it. On an amend, `picture` joins the clear
+ * list, so a legacy picture the earlier version carried is replaced and the new one shows (reads are picture over image,
+ * event-sparks.mjs § sparkView); a clear of `image` is dropped when no image was sent beside the picture, as the picture now is the
+ * image (with one sent, it stays, for Carry's own "both sent and cleared"). Everything else is written as it always was: a picture
+ * the image field would refuse (another host, a structured value, a file the ledger does not hold or could not be asked about) is
+ * carried as the legacy property, with no new refusal and no loosened wall; a picture the caller also clears is left to Carry's
+ * refusal; an amend that sends no picture keeps the one it had (Carry); no record already written is touched. `fields` are the
+ * carried properties, flat (event-sparks.mjs § carriedProperties). Answers `{ fields, image, clear }`.
+ */
+async function sparkPictureAsImage({ fields, image, clear, amend, held }) {
+  const picture = fields?.picture;
+  const asItWas = { fields, image, clear };
+  if (picture === undefined) return asItWas;
+  const { clearNames } = await import("./amend-carry.mjs");
+  const asked = clearNames(clear);
+  if (asked.refusal || asked.names.includes("picture")) return asItWas;
+  if (typeof picture !== "string" || picture !== picture.trim() || !mediaUrlOk(picture) || !(await held(picture))) return asItWas;
+  const { picture: _written, ...rest } = fields;
+  if (!amend) return { fields: rest, image: picture, clear };
+  const kept = (clear ?? []).filter((n) => image !== undefined || clearNames([n]).names[0] !== "image");
+  return { fields: rest, image: picture, clear: [...kept, "picture"] };
 }
 
 async function sparkByWorld(m, marks) {
@@ -6052,7 +6082,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // validation lives. The record carries the pointer, never bytes — and the
   // allowlist here is the abuse wall: a mark cannot point the told world at an
   // image the office never saw.
-  const image = payload.image === undefined ? undefined : String(payload.image).trim();
+  let image = payload.image === undefined ? undefined : String(payload.image).trim();
   if (image !== undefined && !mediaUrlOk(image))
     throw bounce(422, "image must live on the town's media door",
       `a mark's image is one ${MEDIA_BASE}/… URL — upload the file first (POST /media, or the upload_media tool) and pass the url the office returns`);
@@ -6067,6 +6097,12 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     if (refused && !(payload.amend === true && publishedImageOf(worldClone, `${by}/${slug}`) === image))
       throw bounce(refused.code, refused.defect, refused.hint);
   }
+  // A SPARK'S PICTURE IS WRITTEN AS ITS IMAGE (POS-1630; § sparkPictureAsImage), after a sent image is judged as above, and taken
+  // only as that image would be: on the media host and held, or the picture this amend's published mark already carries as its image
+  let clearList = payload.clear;
+  if (isSpark)
+    ({ fields: carried, image, clear: clearList } = await sparkPictureAsImage({ fields: carried, image, clear: clearList, amend: payload.amend === true,
+      held: async (u) => !(await mediaHeldRefusal(u)) || (payload.amend === true && publishedImageOf(worldClone, `${by}/${slug}`) === u) }));
 
   // stamps: the inline stake (0 = personal draft). Judged BEFORE the write so a
   // malformed number never leaves a half-done act.
@@ -6136,7 +6172,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   const clean = { slug, kind: newForm ? String(klass) : kind, at, extent, points, body: String(body).trim(), slot, value, parent_id, by, household, date: new Date().toISOString(),
     ...(newForm ? ownFields : classFields), ...(image !== undefined ? { image } : {}), ...(payload.amend === true ? { amend: true } : {}),
     // CARRY's clear list (postmark#5105, POS-1322): transport, judged and stripped by journalLeaveMark, never written
-    ...(payload.clear !== undefined ? { clear: payload.clear } : {}),
+    ...(clearList !== undefined ? { clear: clearList } : {}),
     ...(payload.if_version !== undefined ? { if_version: payload.if_version } : {}),
     ...(payload.preview === true ? { preview: true } : {}),
     ...(setDown ? { _set_down: setDown } : {}),

@@ -1,7 +1,8 @@
 // event-sparks-as-it-stands.test.mjs — a free event's draft spark, handed back as it stands (the host's half of POS-1035's
 // invitation). The invitation told the host to send "the draft as it stands" with a rewritten recounting, through a leave that
 // had no `amend: true` (a reused slug bounces 409) and with no read anywhere that shows a draft's frame or properties, while an
-// amendment replaces the whole mark (POS-1284). Pure: no store, no clone — the rows are the shape EVENT_DRAFTS_SQL returns.
+// amendment replaced the whole mark (POS-1284; Carry now keeps what it does not send, and the invitation says so, POS-1630). Pure: no
+// store, no clone — the rows are the shape EVENT_DRAFTS_SQL returns.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -35,7 +36,10 @@ const EVENT = { id: "pica/stone-soup", title: "Stone Soup at the Long Table", ho
 test("REGRESSION: the free event's invitation names amend: true — the leave it described bounced 409 on the host's own slug", () => {
   const inv = S.recountingInvitation({ ...EVENT, drafts: ["pica/stone-soup"] });
   assert.match(inv.act, /^world_leave_mark \{ slug: "stone-soup", amend: true, … \}/);
-  assert.match(inv.act, /an amendment replaces the whole draft, so a field left out is deleted/);
+  // Carry (POS-1630 corrected the stale words): a field left out is kept, and one is removed only when clear names it
+  assert.match(inv.act, /an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it \(clear: \["properties\.present"\]\)/);
+  assert.doesNotMatch(inv.act, /deleted|replaces the whole/, "the invitation no longer says an omitted field is deleted");
+  assert.match(inv.act, /properties: \{ recounting: "<what happened>" \}/, "the recounting guidance stays");
   assert.match(inv.act, /stamps: 1 publishes it/);
   assert.equal("as_it_stands" in inv, false, "no row read back: nothing claimed about the draft's fields");
 });
@@ -131,7 +135,8 @@ test("a staked event's sparks ride the invitation as they stand, in the collecti
   assert.deepEqual(out[0].as_it_stands[0].properties.present, ["hh:a"]);
   assert.equal("_act_id" in out[0].as_it_stands[0].properties, false);
   const inv = S.recountingInvitation(out[0]);
-  assert.match(inv.act, /as_it_stands below: every field it holds, sent back whole.*an amendment replaces the whole mark/);
+  assert.match(inv.act, /as_it_stands below: every field it holds, sent back whole.*an amendment keeps every field it does not send.*clear names it/);
+  assert.doesNotMatch(inv.act, /deleted|replaces the whole/);
   assert.deepEqual(inv.as_it_stands, out[0].as_it_stands);
 });
 

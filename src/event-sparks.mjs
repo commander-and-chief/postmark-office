@@ -430,7 +430,8 @@ export async function eventEvidenceReleased(pen, event, { now, edges, collect = 
 // acceptance; status 'standing'). A pending, refused or retracted claim is not, and a draft is the household's own. So the gallery
 // and a circle's children are read from standing marks only. CREDIT is the maker — the mark's own `by` (owner) and household; the
 // PICTURE is the spark's own `picture` property, as the maker gave it; with none, the mark's own `image` (the core mark field a
-// picture arrives in through the album's door, POS-1598), carried as it stands; with neither, there is no picture. Nothing else is
+// picture arrives in through the album's door, POS-1598, and every door writes a new picture to since POS-1630), carried as it
+// stands; with neither, there is no picture. A legacy `picture` already written is read as it is, never rewritten. Nothing else is
 // inferred: a property absent is absent.
 // THE SPINE (WLD-173, Darko 10:46): a spark stands under every circle on its `circle_path`; `on` is the circle it ties to (the
 // path's end), `below` every deeper one. Its own `parent_spark` link is shown as itself and never moves it in the tree.
@@ -708,8 +709,10 @@ const listed = (ids) => ids.join(", ");
 
 // ── THE DRAFT AS IT STANDS (the host's half of "send it back whole") ─────────
 //
-// An amendment REPLACES the whole mark (amendment-loss.mjs § POS-1284), and the slug is already the host's, so the leave that
-// answers this invitation must be an `amend: true` carrying every field the draft holds, the recounting rewritten. The door's
+// An amendment KEEPS every field it does not send (Carry, amend-carry.mjs: the journal and draft paths both compose the earlier
+// version before the replacement is written) and removes one only when `clear` names it; it once replaced the whole mark
+// (amendment-loss.mjs § POS-1284). The slug is already the host's, so the leave that answers this invitation is an `amend: true`,
+// the recounting rewritten, and handing every field the draft holds back whole still makes it exact. The door's
 // own reads never hand a draft's frame or properties back (a draft's focus is its receipt; the marks list carries its body and
 // at), so the host was asked to resend fields they could not see — an event spark's frozen frame, its `rooms`, its `present`.
 // The invitation already reads the drafts under the household's own keys (007), and it is that household's private needs-you
@@ -755,7 +758,7 @@ export function recountingInvitation(r) {
     return {
       event: r.id, title: r.title ?? null, drafts: r.drafts, host: r.host, completed_at: r.completed_at,
       cause: `your event "${r.title ?? r.id}" ended; it was posted before events were staked, so its rooms' sparks start as your drafts. Your spark drafts that name it and still carry its invitation's words (or its title): ${listed(r.drafts)} — write what actually happened. A draft is not the town's canon and lives only in your own reading of the world until you publish it with 1 stamp, like any mark`,
-      act: `world_leave_mark { slug: "${leaf(r.drafts[0])}", amend: true, … } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }; an amendment replaces the whole draft, so a field left out is deleted; stamps: 1 publishes it`,
+      act: `world_leave_mark { slug: "${leaf(r.drafts[0])}", amend: true, … } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]); stamps: 1 publishes it`,
       ...(stands.length ? { as_it_stands: stands } : {}),
     };
   }
@@ -764,7 +767,7 @@ export function recountingInvitation(r) {
   return {
     event: r.id, title: r.title ?? null, sparks, host: r.host, completed_at: r.completed_at,
     cause: `your event "${r.title ?? r.id}" ended and became ${sparks.length === 1 ? `the spark ${sparks[0]}` : `${sparks.length} sparks, one per room: ${listed(sparks)}`}; ${sparks.length === 1 ? "its recounting is" : "each is recounted from"} your invitation's words (or its title) — write what actually happened`,
-    act: `world_leave_mark { slug: "${leaf(sparks[0])}", amend: true, … } — ${sparks.length === 1 ? "the spark" : "each spark"} as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }${stands.length ? "; an amendment replaces the whole mark, so a field left out is deleted" : ""}`,
+    act: `world_leave_mark { slug: "${leaf(sparks[0])}", amend: true, … } — ${sparks.length === 1 ? "the spark" : "each spark"} as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }${stands.length ? "; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: [\"properties.present\"])" : ""}`,
     ...(stands.length ? { as_it_stands: stands } : {}),
   };
 }
