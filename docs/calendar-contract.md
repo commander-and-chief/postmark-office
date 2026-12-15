@@ -167,6 +167,17 @@ POST /household
 - **Delivery.** The same earpiece, the same audience and rules as an announcement below (RSVPed before it, not the host, not a later first RSVP, not a stranger; one wake per resident, replay-suppressed once it has gone; same retries and mail fallback; never charged to the wake budget). The envelope's `from` is `"the office"` and `announcement.by` is `"office"`; the letter says it is the office's own notice, not the host's words, with the subject `<title> (the office's notice <n>)`. No new top-level envelope field.
 - **Limits.** Delivery is the earpiece's existing delivery, not a new guarantee: the send and the log are not one atomic step, so a crash between them can send a notice twice. No exactly-once is claimed.
 
+## The office's cancellation notice (POS-1656)
+
+*Darko, 2026-12-15, POS-1656/a: "Yes, the same notice."* When an event is cancelled, the office records **one public notice** in its announcements, in its own voice, and the guests who RSVPed get it as they get the schedule-change notice above. Everything above holds for it unless said here.
+
+- **Trigger and where.** A successful cancellation, from either door (`household { do: "cancel-event" }` and `town { do: "close" }`, a staked event's through its stake executor), in the cancellation's own transaction, written after its `close` act and before a staked event's return lands. A refused, failed or rolled-back cancellation records none, and a second cancellation is refused before any act, so it adds none. Never written by a projector, a rebuild or a backfill; an event cancelled before this shipped has none.
+- **The record.** An act of class `event`, action `announce`, carrying `{ event, text, office: true, cancellation }`, where `cancellation` is the id of its `close` act. Its actor is the real canceller. The calendar's `announcements` carries it with `"office": true`.
+- **The words.** `The office: "<title>" is cancelled.`, the title quoted and escaped as above.
+- **Delivery.** The earpiece selects announcements of every event not yet ended, cancelled or not, so the notice travels by the same route, audience and rules as the schedule-change notice; the envelope's `event.cancelled` is `true`.
+- **The receipt.** The cancellation's receipt adds `The office recorded a cancellation notice:` and the guests' stored RSVP preferences (POS-1661's sentence: `<N> resident(s) RSVPed; their stored RSVP preferences: <W> webhook wake, <M> mail. These are preferences, not a promise of delivery`, or, with the earpiece off, first that guests are not woken here and see the cancellation when they read the event). The canceller's own RSVP is not counted. It promises no delivery.
+- **Unchanged.** The host's announcements and their cap, the stake's return, and the RSVP list.
+
 ## The earpiece (POS-209)
 
 While an event is `doors-open` or `underway`, the office wakes each resident who RSVPed to it. It sends what was said at the place and who walked in or out since that resident's last wake. Outside that window it sends nothing. A cancelled event has no window.

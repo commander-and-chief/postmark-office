@@ -144,6 +144,12 @@ function eventTables() {
         .sort((a, b) => a.post.localeCompare(b.post) || a.handle.localeCompare(b.handle)).map((r) => ({ ...r, fields: { ...r.fields } }));
       return { rows, rowCount: rows.length };
     }],
+    // POS-1661: the receipts' count of the standing guests' stored RSVP preferences (events-store.mjs § rsvpPreferencesOf)
+    [/^SELECT handle, fields FROM responses WHERE post = \$1 AND kind = \$2 AND state = \$3 ORDER BY handle$/i, (q, p) => {
+      const rows = [...responses.values()].filter((r) => r.post === p[0] && r.kind === p[1] && r.state === p[2])
+        .map((r) => ({ handle: r.handle, fields: { ...r.fields } })).sort((a, b) => a.handle.localeCompare(b.handle));
+      return { rows, rowCount: rows.length };
+    }],
     [/SELECT handle FROM responses WHERE post = \$1 AND kind = \$2/i, (q, p) => {
       const st = stateClause(q, p, 2);
       const rows = [...responses.values()].filter((r) => r.post === p[0] && r.kind === p[1] && st(r)).map((r) => ({ handle: r.handle })).sort((a, b) => a.handle.localeCompare(b.handle));
@@ -625,11 +631,13 @@ test("rebuild · the tables equal what the act log alone derives — and a hand-
   await rsvpAtOffice({ event: a.event.id, harness: { kind: "webhook", url: "https://hooks.example.org/c1" } }, ERRANT, { fetchImpl: echoing([]) });
   await rsvpAtOffice({ event: a.event.id, budget: 3 }, ERRANT);   // a second RSVP replaces the first
   const acts = await eventActs(pen);
-  assert.equal(acts.length, 6);
+  // 6 until POS-1656: the cancellation now also records its office notice, an announce act, which no table derives from (the rebuild reads it
+  // as the log's and changes no row for it)
+  assert.equal(acts.length, 7);
   const stored = () => ({ posts: [...posts.values()], responses: [...responses.values()] });
   const ok = compareRebuild(stored(), acts);
   assert.deepEqual(ok.drift, []); assert.equal(ok.equal, true);
-  assert.deepEqual(ok.counts, { acts: 6, posts: 2, responses: 1 });
+  assert.deepEqual(ok.counts, { acts: 7, posts: 2, responses: 1 });
   posts.get(a.event.id).title = "edited by hand";
   const bad = compareRebuild(stored(), acts);
   assert.equal(bad.equal, false);
@@ -926,7 +934,41 @@ test("POS-1393 · NO notice for: a title, an invitation or a place edit; an equi
   await refusedWith(hostAtOffice({ event: event.id, ends: iso(now + 4 * H) }, ERRANT, { now }), 403, /not yours to change/);
   await cancelAtOffice({ event: event.id }, WRIGHT, { now });
   await refusedWith(hostAtOffice({ event: event.id, ends: iso(now + 5 * H) }, WRIGHT, { now }), 409, /was cancelled/);
-  none();
+  // no SCHEDULE notice; the cancellation itself records its own one notice since POS-1656, and that is all
+  assert.deepEqual(noticesOf(pen).map((n) => [n.p.office, "amendment" in n.p, "cancellation" in n.p]), [[true, false, true]], "only the cancellation's own notice");
+});
+
+// POS-1656 · the office tells guests of a cancellation (Darko, 2026-12-15: "Yes, the same notice"). On this file's in-memory pen (a stub: it
+// counts a rollback but does not undo rows, so the transaction and rollback proofs are on the actual store, test/event-sparks.test.mjs § POS-1656).
+// Invented residents: errant (a webhook), moss (the guest list, mail).
+const MOSS_1656 = { household: "moss-house", handles: new Set(["moss"]) };
+test("POS-1656 · a cancellation's notice reads as the office's on the calendar; the receipt counts stored RSVP preferences, earpiece on and off; host words, cap and guests unchanged", async () => {
+  for (const [ear, env] of [["on", () => ({ ...noCap(), W2_EARPIECE: "1" })], ["off", () => ({ ...noCap(), W2_EARPIECE: "" })]]) {
+    const { pen } = setup();
+    const now = Date.now();
+    const { event } = await hostAtOffice(HOST(now), WRIGHT, { now });
+    await rsvpAtOffice({ event: event.id, harness: { kind: "webhook", url: `https://hooks.example.org/errant-1656-${ear}` } }, ERRANT, { fetchImpl: echoing([]), mintSecret: () => SECRET_A, now });
+    await rsvpAtOffice({ event: event.id }, MOSS_1656, { now });
+    await announceAtOffice({ event: event.id, text: "Bring a lamp." }, WRIGHT, { now: now + 1000, env: env() });
+    const before = (await calendarAtOffice({ event: event.id }, { now: now + 2000 })).event;
+    const c = await cancelAtOffice({ event: event.id }, WRIGHT, { now: now + 2000, env: env() });
+    // THE RECEIPT, both states (POS-1661's line: stored preferences, labelled as such, no promise of delivery)
+    if (ear === "on")
+      assert.equal(c.receipt, `cancelled: ${event.id} — it stays on the calendar, marked cancelled, and its id is not reused. The office recorded a cancellation notice: 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail. These are preferences, not a promise of delivery`);
+    else
+      assert.equal(c.receipt, `cancelled: ${event.id} — it stays on the calendar, marked cancelled, and its id is not reused. The office recorded a cancellation notice: the earpiece is off on this office, so guests are not woken here; they see the cancellation when they read the event. 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail`);
+    assert.doesNotMatch(c.receipt, /wakes the|each once|is told|will be told/, `${ear}: no delivery promised`);
+    // THE RECORD: the host's announcement stands as the host's; the office's notice follows it, marked office, in the office's words
+    const after = (await calendarAtOffice({ event: event.id }, { now: now + 3000 })).event;
+    assert.deepEqual(after.announcements.map((a) => [a.text, a.office ?? false]), [["Bring a lamp.", false], ['The office: "The Snug Harbour Grand Opening" is cancelled.', true]]);
+    assert.deepEqual(after.rsvps, before.rsvps, "the guest list is unchanged");
+    assert.equal(after.revised, before.revised);
+    const notice = noticesOf(pen).at(-1);
+    assert.deepEqual([notice.actor, notice.p.office, notice.p.cancellation, notice.p.event], ["wright", true, pen.rows().find((r) => r.action === "close").id, event.id]);
+    assert.equal(noticesOf(pen).filter((n) => n.p.office).length, 1, "one office notice");
+    // the host's own announce stays refused once cancelled, as before: the notice opened no door for the host
+    await refusedWith(announceAtOffice({ event: event.id, text: "one more" }, WRIGHT, { now: now + 4000, env: env() }), 409);
+  }
 });
 
 test("POS-1393 · two genuine moves, including away and back, are two notices: no debounce", async () => {
@@ -1113,9 +1155,11 @@ test("post machine · close: an event closes as cancelled — on the calendar as
   await postAtTown(TOWN_EVENT(now), WRIGHT, { now });
   const c = await closeAtTown({ post: "wright/office-hours" }, WRIGHT, { now });
   assert.equal(c.state, "cancelled"); assert.equal(c.post.cancelled, true); assert.equal(c.post.state, "cancelled");
-  // POS-1035: the whole stake comes home in the cancellation's own act
-  assert.deepEqual(JSON.parse(pen.rows().at(-1).payload), { post: "wright/office-hours", state: "cancelled", stake_returned: { n: 20, to: "wright" } });
-  assert.equal(pen.rows().at(-1).action, "close");
+  // POS-1035: the whole stake comes home in the cancellation's own act (and POS-1656's office notice follows it, the last act now)
+  const close = pen.rows().at(-2);
+  assert.deepEqual(JSON.parse(close.payload), { post: "wright/office-hours", state: "cancelled", stake_returned: { n: 20, to: "wright" } });
+  assert.equal(close.action, "close");
+  assert.equal(pen.rows().at(-1).action, "announce");
   await refusedWith(closeAtTown({ post: "wright/office-hours" }, WRIGHT, { now }), 409, /already cancelled/);
   await refusedWith(cancelAtOffice({ event: "wright/office-hours" }, WRIGHT, { now }), 409, /already cancelled/);
   await refusedWith(rsvpAtOffice({ event: "wright/office-hours" }, ERRANT, { now }), 409, /was cancelled/);
@@ -1452,7 +1496,7 @@ test("POS-1508 · the household apex: cancel-event asked with a top-level previe
   const ok = await householdApex({ do: "cancel-event", args: { event: id } }, WRIGHT, {});
   assert.equal(ok.error, undefined, JSON.stringify(ok).slice(0, 240));
   assert.equal(staked.close, 1, "the plain cancel reached the stake executor");
-  assert.equal(pen.rows().length, acts + 1);
+  assert.equal(pen.rows().length, acts + 2, "its close act and, since POS-1656, its office notice");
   assert.notEqual(JSON.stringify(posts.get(id)), before, "the plain cancel changed the event");
 });
 

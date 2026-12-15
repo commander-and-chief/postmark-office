@@ -61,7 +61,8 @@ import {
   BUDGET_DEFAULT, BUDGET_MAX, FELL_BACK_NO_ECHO, SECRET_BYTES, SECRET_NOTE, HARNESS_REUSED_NOTE,
   refuse, mintEventId, judgeInterval, judgePlaceShape, refuseBareOrigin, placeFromMarkRow, anchorForPlace,
   judgeText, judgeRsvp, judgeRsvpWithdraw, withdrawReceipt, challengeWebhook, harnessPlan, applyPostAct, responseKey, eventView, calendarFrom, slugFromTitle,
-  judgeAnnouncement, announceMax, ANNOUNCE_MAX_ENV, TIME_FIELDS, scheduleNoticeText,
+  judgeAnnouncement, announceMax, ANNOUNCE_MAX_ENV, TIME_FIELDS, scheduleNoticeText, rsvpPreferenceCounts, rsvpPreferenceLine,
+  cancellationNoticeText,
 } from "./events.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -196,6 +197,13 @@ async function eventRow(client, id, { forUpdate = false } = {}) {
 async function rsvpHandles(client, id) {
   const { rows } = await client.query("SELECT handle FROM responses WHERE post = $1 AND kind = $2 AND state = $3 ORDER BY handle", [id, RESPONSE_RSVP, RESPONSE_STANDING]);
   return rows.map((r) => r.handle);
+}
+/** POS-1661: the standing guests' stored RSVP preferences (each RSVP row's own `harness`), the actor's own RSVP left out, counted (events.mjs §
+ *  rsvpPreferenceCounts). The same standing rows the guest list is; no harness row, route or wake history is read. */
+async function rsvpPreferencesOf(client, id, { except = null } = {}) {
+  const { rows } = await client.query("SELECT handle, fields FROM responses WHERE post = $1 AND kind = $2 AND state = $3 ORDER BY handle", [id, RESPONSE_RSVP, RESPONSE_STANDING]);
+  const fieldsOf = (f) => (typeof f === "string" ? JSON.parse(f) : f) ?? {};
+  return rsvpPreferenceCounts(rows.filter((r) => r.handle !== except).map((r) => fieldsOf(r.fields).harness ?? null));
 }
 /**
  * The host's announcements for these events, oldest first: the `announce` acts
@@ -514,6 +522,16 @@ async function closeEvent(handle, id, { now, env, door, stakeReturn = null }) {
     const row = applyPostAct({ posts: new Map([[id, prev]]), responses: new Map() },
       { id: actId, action: ACT_CLOSE, actor: handle, object: id, payload, household: prev.household });
     await updatePost(client, row);
+    // THE OFFICE TELLS THEM OF A CANCELLATION TOO (POS-1656; Darko, 2026-12-15, POS-1656/a: "Yes, the same notice"). ONE notice, in this same
+    // transaction and linked to its close act, so a refused or rolled-back cancellation leaves none, and a second cancel is refused above before
+    // any act. It is the schedule-change notice's own road (amendEvent, POS-1393): an announce-compatible act marked `office: true`, which the
+    // existing earpiece wakes the RSVPed residents from, with no send here; written here, not through announceAtOffice, so no host's manual
+    // announce permission or cap is borrowed. Written BEFORE a staked event's return lands, so it adds no failure after the stake is on the town.
+    // Never written by a projector or a rebuild: this is the cancellation's own pen, from either door (the staked one through closeStakedEvent).
+    await insertAct(client, actRow({ action: ACT_ANNOUNCE, actor: handle, event: id,
+      payload: { event: id, text: cancellationNoticeText({ title: prev.title }), office: true, cancellation: actId }, place: placeOfRow(prev), now }));
+    // POS-1661's receipt line: the guests' stored RSVP preferences, never a promise that anyone is reached (events.mjs § rsvpPreferenceLine)
+    const noticed = `. The office recorded a cancellation notice: ${rsvpPreferenceLine(await rsvpPreferencesOf(client, id, { except: handle }), { enabled: earpieceEnabled(env), what: "the cancellation" })}`;
     const landed = staked ? await landTracked(pushed, () => stakeReturn.land(client)) : null;
     if (landed?.moved) throw refuse(409, "the stamp ledger moved while the stake was coming home", "nothing was written and no stamp moved — cancel it again", { moved: true });
     if (landed?.error) throw refuse(landed.error.code ?? 503, landed.error.defect, landed.error.hint);
@@ -521,9 +539,9 @@ async function closeEvent(handle, id, { now, env, door, stakeReturn = null }) {
     const home = staked ? { stake: { returned: staked.n, to: staked.by, ...(landed?.commit ? { commit: landed.commit } : {}),
       note: `all ${staked.n} stamps came home to ${staked.by} with the cancellation; no spark is made` } } : {};
     return door === "household"
-      ? { event: view, act_id: actId, ...home, receipt: `cancelled: ${id} — it stays on the calendar, marked cancelled, and its id is not reused`, read: READ_HINT(id) }
+      ? { event: view, act_id: actId, ...home, receipt: `cancelled: ${id} — it stays on the calendar, marked cancelled, and its id is not reused${noticed}`, read: READ_HINT(id) }
       : { post: view, act_id: actId, state: STATE_CANCELLED, ...home,
-          receipt: `closed: ${id} — an event closes as cancelled; it stays on the calendar, marked cancelled, and its id is not reused`, read: POST_READ_HINT(id) };
+          receipt: `closed: ${id} — an event closes as cancelled; it stays on the calendar, marked cancelled, and its id is not reused${noticed}`, read: POST_READ_HINT(id) };
   }, env));
 }
 
