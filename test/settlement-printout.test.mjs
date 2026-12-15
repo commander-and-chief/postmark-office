@@ -21,7 +21,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -29,6 +29,7 @@ import { startStore } from "./helpers/embedded-store.mjs";
 import { seedRowsOf, seedPublications } from "../world2/tools/publications-seed.mjs";
 import { printSettlement, tagSettlement, recordPrintout, digestOfTagMessage, deltaOf, printedDelta } from "../world2/tools/settlement-printout.mjs";
 import { renderRecord } from "../world2/tools/mark-render.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const JOB = join(ROOT, "world2", "tools", "clearing-job.mjs");
@@ -47,11 +48,22 @@ after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retry
 const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", maxBuffer: 1 << 28 });
 // a FULL working tree of the pinned world (its objects are whole; only its checkout is sparse)
 const WORLD = join(scratch, "world");
+let ENGINE_SHA = null;   // main after the pinned engine is laid over it: what the first printout measures its own changes from
 if (!skip) {
   execFileSync("git", ["clone", "-q", "--no-checkout", PINNED, WORLD]);
   git(WORLD, "checkout", "-q", "-B", "main", LAW_SHA);
   git(WORLD, "config", "user.name", "the settlement sweep (box)");
   git(WORLD, "config", "user.email", "postmark-settlement@users.noreply.github.com");
+  // THE WORLD'S ENGINE IS THE ONE THE OFFICE PINNED (POS-1078; POS-1629): the office's pins stand at World b7e2ab4f, whose fold reads
+  // the ground welcomes the printout writes. The pinned closure is laid over this World's tools/ and committed, so the printout's own
+  // fold child is that engine (and the at-head rule finds it byte-equal to the pins after each printout commit); the World's data
+  // stays the pinned clone's. pinFixtureWorld names it as reviewed, as a real pin PR would.
+  const PIN_TOOLS = join(ROOT, "src", "world-pins", "tools");
+  for (const f of readdirSync(PIN_TOOLS)) copyFileSync(join(PIN_TOOLS, f), join(WORLD, "tools", f));
+  git(WORLD, "add", "tools");
+  git(WORLD, "commit", "-qm", "the World engine the office pinned");
+  ENGINE_SHA = git(WORLD, "rev-parse", "HEAD").trim();
+  pinFixtureWorld(WORLD);
 }
 const FILE = skip ? null : JSON.parse(git(WORLD, "show", `${LAW_SHA}:WORLD/settlement-publications.json`));
 // A real commons mark of the pinned world, filed where its registry row says, which the store will take.
@@ -183,7 +195,7 @@ export function parcelCaptures({ state, publishedIds, priorParentOf }) {
   assert.match(git(WORLD, "log", "-1", "--format=%s"), new RegExp(`^settlement: S${S2.sealed_settlement} printout — 1 written, 1 removed`), "the subject the printout's readers know");
   // POS-940 (fix c), carried onto the printout: the commit the tag blesses names its window in a Window: trailer, which the backfill prefers to the clock
   assert.match(git(WORLD, "log", "-1", "--format=%B"), new RegExp("\\n\\nWindow: " + (WIN + 1) + "\\s*$"), "the printout commit ends in its window's trailer");
-  const touched = git(WORLD, "diff", "--name-only", `${LAW_SHA}..HEAD`).split("\n").filter(Boolean).sort();
+  const touched = git(WORLD, "diff", "--name-only", `${ENGINE_SHA}..HEAD`).split("\n").filter(Boolean).sort();
   const newPath = out.written[0].path;
   assert.ok(touched.includes(newPath) && touched.includes(takenRow.path) && touched.includes("WORLD/settlement-publications.json"), touched.join(", "));
   assert.ok(touched.every((p) => p === newPath || p === takenRow.path || p === "WORLD/settlement-publications.json" || p.startsWith(dirname(takenRow.path))
