@@ -865,6 +865,8 @@ On accepting a new ballot letter, the send receipt may include
 not staking, the candidate is absent, or the current ballot cannot be checked.
 This advisory describes the send-time observation. The crossing still decides
 from its own ballot state and sends the outcome.
+The household apex's `send` answer also carries the advisory's `message` as a
+top-level `warning`, beside the receipt's own `ballot_advisory`.
 
 `POST /blessings` → still `409 not-yet-open`: blessings gate **irreversible**
 spends (transfers, burns), which stay dormant. A stake is not a spend — it returns.
