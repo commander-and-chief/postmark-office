@@ -1,67 +1,209 @@
-// ground-welcomes.mjs — THE GROUND WELCOMES A SETTLEMENT SEALED, CARRIED INTO THE WORLD'S FOLD (POS-1628; WLD-268, Darko 2026-12-01).
+// ground-welcomes.mjs — THE WELCOMES A SEALED SETTLEMENT STANDS ON, CARRIED INTO THE WORLD'S FOLD (POS-1628; WLD-268, Darko 2026-12-01).
 //
 // THE GAP. A thing stands `home` on another household's ground when that ground welcomes it (mark-standing.mjs § groundVerdict reads
-// the nearest ground's consent map). Since POS-1316 the office's settlement knows two welcomes no record of the World carries: a ground
-// holder's SPOKEN welcomed, and rule 3's SEED ("whenever a thing's ownership passes to another household while it stands on the giving
-// household's ground, it is taken as welcomed on that ground, with no second word"). The office writes them onto the fold's input
-// (office src/ground-welcome.mjs § consentLines → § withWelcomes), so the store says `home`. The printed World's fold never had them,
-// so S232 printed the bottle and 73 spoken-welcome marks `market` (POS-1628).
+// the nearest ground's consent map, through consent.mjs § consentMap). Since POS-1316 the office's settlement knows welcomes no record of
+// the World carries: a ground holder's spoken welcomed, and rule 3's seed ("whenever a thing's ownership passes to another household
+// while it stands on the giving household's ground, it is taken as welcomed on that ground, with no second word"), and a spoken
+// neutral that ends an authored welcome. The office merges them onto the fold's input (office src/ground-welcome.mjs § withWelcomes), so
+// the store says `home`; the printed World's fold never had them, and S232 printed the bottle and 73 welcomed marks `market` (POS-1628).
 //
-// THE CARRIER: WORLD/ground-welcomes.json, written by the settlement's printout beside the marks and BEFORE the World's fold, from the
-// lines the office has already resolved (its § consentLines: named ground → named thing → welcomed, or null where a neutral removes a
-// welcome). The World neither replays ownership events nor decides which word wins: a line says what the settlement concluded, and
-// this file only checks that the line still describes the record in front of it. Each line is bound:
+// THE CARRIER (Darko, POS-1629/b, 2026-12-15: "Only the thing and ground"; the contract agreed on POS-1629). WORLD/ground-welcomes.json
+// is a JSON array of `{ "thing": <mark id>, "ground": <mark id> }` and nothing else: no envelope, seal, household, digest, internal id,
+// word, or whether a welcome was spoken or a gift made in place. It is the COMPLETE EFFECTIVE WELCOME RELATION of the sealed printed
+// frame, as the office resolved it after its existing merge: every thing that stands welcomed on a ground in that frame, the authored
+// welcomes nobody touched included, and a welcome the settlement resolved away (a later neutral) simply absent. So:
 //
-//   ground, holder   the ground the line is written on and the household holding it when it was resolved. It applies only while that
-//                    ground's household in this fold is still that holder; only the ground named, never every ground of the house,
-//                    and the standing walk reads it only while that ground is still the thing's NEAREST ground (a nearer or different
-//                    ground answers instead, by the walk's own rule).
-//   thing, record    the thing and a digest of its printed version (§ recordVersion). An amendment reopens every word (WLD-268), so a
-//                    record that is not the version the line was resolved for does not take it.
-//   claim            the office's version id for the thing, as provenance (the World cannot read it).
-//   seed, spoken     where the conclusion came from, kept apart: `seed` (a proved rule-3 transfer names this ground) and `spoken` (the
-//                    holder household's own latest ground word: welcomed, neutral, or none). Neither is a decision here.
-//   seal             which sealed settlement the lines are the welcomes of.
+//   present        within the frame it was printed for, a ground welcomes a thing exactly when the pair is listed. An authored welcome
+//                  in that frame with no pair is resolved away; a pair with no authored welcome is the settlement's own.
+//   present, []    no effective welcomes in that frame (authored welcomes in it included).
+//   absent         the old World: every ground reads its own authored map, as before POS-1628.
+//   malformed      refused by name, never read as empty or as absent (a second key, a non-string, a duplicate, a ground welcoming itself).
 //
-// THE APPLICATION IS A TRANSIENT READ VIEW (§ overlayGroundWelcomes): for the length of one fold the bound lines sit beside each named
-// ground's own consent map, which consent.mjs § consentMap reads, exactly as the office's withWelcomes merges them (an authored
-// `opposed` stays opposed; `null` removes an authored welcomed). Nothing is written into a record, a mark.md or an authored consent
-// map, a seed never becomes anyone's speech, and when the fold returns the view is gone.
+// Opposition is not a welcome and is never touched: an authored `opposed` stays opposed whatever the relation lists. The own-household
+// home is the walk's own rule (mark-standing.mjs § groundVerdict) and needs no pair. An authored welcome outside the frame (a mark, or a
+// word, the printed frame did not hold) is read as authored. No authored record is changed.
 //
-// ABSENT IS THE OLD WORLD: no carrier, no welcomes, every fold as before. A carrier that is there and malformed is never read as empty:
-// it throws, and the fold's caller refuses.
+// THE BINDING IS PRIVATE, AND IT IS CAPTURED FROM THE SOURCE FRAME, ONCE. The file says only which pairs; whether a pair still describes
+// the records in front of a fold is this file's to check, and it is never written down. The SOURCE FRAME is the tree the relation was
+// printed with (the printout's own records and household registry); the TARGET is whatever is being folded. A pair applies to the
+// target only while, between the two:
 //
-// PURE but for the two readers at the end (a file, or a committed ref).
+//   · the thing is the same version: every authored field of its record, read off the loader (§ recordVersion; an amendment reopens
+//     every word, WLD-268 and POS-1615's binding);
+//   · the ground is held by the same household (§ householdIn, the fold's own grain: its owner, else its maker, through the registry);
+//
+// and the same binding scopes a removal: an authored welcome the source frame held, with no pair, is resolved away on the target only
+// while that thing and ground still bind. A nearer or different ground is the standing walk's to see: it reads only the thing's nearest
+// ground, so a pair on a ground that is no longer the nearest decides nothing. A relation is never re-bound to a later target as if that
+// target were its frame.
+//
+// WHERE THE FRAME IS READ (Wright, POS-1628, 2026-12-15: "A committed read locates P and reads everything at P"; "The fresh printout
+// passes its frame explicitly"). Only two roads name a frame, and nothing else does:
+//
+//   the fresh printout   the office's printout folds BEFORE its commit exists, so it passes its frame as its own argument
+//                        (marks-fold.mjs --printout-frame): its working tree's records, registry and relation, as printed. The two
+//                        entrypoints that read a committed tree refuse that argument (Wright, POS-1628, 2026-12-15): the rehearsal
+//                        workflow (takes-projection.mjs, harm-gate.mjs) and the suite's CLI pretest (settlement-test-world.mjs, and
+//                        the fold beside the committed source it passes). A direct hand-run call outside those two is a trusted
+//                        caller's assertion, not proof of who produced the frame.
+//   a committed read     everything else that reads the relation from git (the projection at --welcomes-at, the gate at its before
+//                        commit, the fold's CLI over a committed tree or the suite's scratch copy of one) locates P, the latest
+//                        printout reachable from the ref, over all of its history, by the office's printout subject
+//                        (§ PRINTOUT_SUBJECT), and reads the pairs, the records and the households all at P (§ printoutFrameAt),
+//                        never at a tip that later merges have moved. No reachable printout, one that carries no relation, or two
+//                        printouts neither of which follows the other, STOPS the read: it never falls back to the tip, an older
+//                        printout, the last commit that touched the file, or a tag.
+//
+// P IS THE FOLD'S OWN FRAME because the settlement never moves a printout after its fold (Darko, POS-1628/a, 2026-12-15, "1": the
+// publication's rebase salvage is dropped, and a rejected push re-runs the same sealed settlement on the moved main; office POS-1629).
+//
+// THE APPLICATION IS A TRANSIENT READ VIEW (§ overlayGroundWelcomes): for one fold, each named ground's effective map sits beside its own
+// consent map as a non-enumerable symbol (consent.mjs § EFFECTIVE_CONSENT), which consentMap reads and no record, JSON or clone carries;
+// lifted when the fold returns. A seed never becomes anyone's speech, and nothing is written into a mark.md.
+//
+// PURE but for the readers at the end (a file, a committed ref, a repository's printouts).
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { CONSENT_FIELD, EFFECTIVE_CONSENT } from "./consent.mjs";
+import { ownedBy } from "./mark-kind.mjs";
 
 export const GROUND_WELCOMES_REL = "WORLD/ground-welcomes.json";
-export const GROUND_WELCOMES_FORMAT = "postmark-ground-welcomes";
-export const GROUND_WELCOMES_VERSION = 1;
+const PAIR_KEYS = Object.freeze(["thing", "ground"]);
 
 export class GroundWelcomesError extends Error {}
 const bad = (message) => { throw new GroundWelcomesError(`${GROUND_WELCOMES_REL}: ${message}`); };
-
-const isObj = (x) => x != null && typeof x === "object" && !Array.isArray(x);
 const isStr = (x) => typeof x === "string" && x.length > 0;
-const HEX64 = /^[0-9a-f]{64}$/;
+const isObj = (x) => x != null && typeof x === "object" && !Array.isArray(x);
+
+/** The relation, checked whole: an array of `{ thing, ground }` with exactly those two keys, no duplicate, no ground welcoming itself. */
+function checked(pairs) {
+  if (!Array.isArray(pairs)) bad("not an array of { thing, ground } pairs");
+  const seen = new Set();
+  return pairs.map((p, i) => {
+    const at = `pair ${i + 1}`;
+    if (!isObj(p)) bad(`${at} is not an object`);
+    const keys = Object.keys(p).sort();
+    if (keys.length !== 2 || keys[0] !== "ground" || keys[1] !== "thing") bad(`${at} carries ${JSON.stringify(keys)}: a pair is { thing, ground } and nothing else`);
+    if (!isStr(p.thing) || !isStr(p.ground)) bad(`${at}: thing and ground are mark ids`);
+    if (p.thing === p.ground) bad(`${at}: a ground does not welcome itself`);
+    const key = `${p.ground}\u0000${p.thing}`;
+    if (seen.has(key)) bad(`${at}: ${p.thing} on ${p.ground} is listed twice`);
+    seen.add(key);
+    return Object.freeze({ thing: p.thing, ground: p.ground });
+  });
+}
+const byGroundThenThing = (a, b) => (a.ground === b.ground ? (a.thing < b.thing ? -1 : a.thing > b.thing ? 1 : 0) : a.ground < b.ground ? -1 : 1);
 
 /**
- * THE VERSION A LINE IS BOUND TO: a digest of EVERYTHING the thing's printed record says, read off the tree loader's record (the
- * fold's input, and what a snapshot export carries). Every authored field counts, whatever its name: the body, the geometry, the
- * owner and holder, `value`, `requires`, the date, any data a class adds. That is the office's binding (POS-1615: "Any change to body or
- * geometry, or to any other data field, is an amendment and ends the seed"; town-stance.mjs: an amendment reopens every word), and the
- * World asks it of the printed record rather than draw a smaller line of its own. The printout writes a fresh carrier with every
- * settlement, so the gift's own ownership write, which the office exempts, is already folded into the version the line names.
- *
- * Left out, because they are where the record is FILED and not what it says (the loader derives them): the id and slug (the thing
- * itself), `household` (the loader's copy of `by`), `parent` (the directory's edge, which the office's comparison leaves out too), and
- * every `_`-prefixed field (the loader's and the fold's own working fields: `_dir`, `_fileAt`, `_origin`, `_frameId`, `_cred` …). The
- * position is the WORLD position the loader composes, so a framing change that keeps it (the reparent verb) keeps the version.
- * Not a fold's published mark: that view drops authored fields, so it cannot carry the version and is not read here.
+ * THE ENCODER, for the settlement's printout (office world2/tools/settlement-printout.mjs, before its fold): the complete effective
+ * relation of the frame it prints, `[{ thing, ground }]`, as its own merge resolved it. → the same pairs, checked and sorted. Throws on
+ * anything that is not exactly that. An empty array is a relation (no effective welcomes), and the printout writes it so.
+ */
+export function encodeGroundWelcomes(pairs) {
+  return Object.freeze(checked(pairs).sort(byGroundThenThing));
+}
+
+/** The carrier's bytes: one pair per line, sorted, so a printout's diff shows which welcomes moved. `[]` for none. */
+export function serializeGroundWelcomes(pairs) {
+  const sorted = encodeGroundWelcomes(pairs);
+  if (!sorted.length) return "[]\n";
+  return `[\n${sorted.map((p) => ` ${JSON.stringify({ thing: p.thing, ground: p.ground })}`).join(",\n")}\n]\n`;
+}
+
+/** THE READER: the carrier (or its text), validated whole. Throws GroundWelcomesError; never reads a malformed carrier as empty. */
+export function readGroundWelcomes(input) {
+  let pairs = input;
+  if (typeof input === "string") { try { pairs = JSON.parse(input); } catch (e) { bad(`not JSON (${e.message})`); } }
+  return encodeGroundWelcomes(pairs);
+}
+
+/** The carrier in a tree: null when there is none (the old World), the pairs when there are, a throw when it is malformed. */
+export function loadGroundWelcomes(path) {
+  if (!existsSync(path)) return null;
+  return readGroundWelcomes(readFileSync(path, "utf8"));
+}
+
+const git = (repo, args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 });
+
+/** The carrier committed at `ref`: null when that commit has none; a throw when it is malformed or the ref is not a commit. */
+export function groundWelcomesAt(repo, ref) {
+  try { git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]); }
+  catch { bad(`${ref} is not a commit in ${repo}, so whether it carries welcomes cannot be read`); }
+  try { git(repo, ["cat-file", "-e", `${ref}:${GROUND_WELCOMES_REL}`]); } catch { return null; }
+  let text;
+  try { text = git(repo, ["show", `${ref}:${GROUND_WELCOMES_REL}`]); }
+  catch (e) { bad(`at ${ref} could not be read (${String(e.stderr ?? e.message).trim().slice(0, 160)})`); }
+  return readGroundWelcomes(text);
+}
+
+// ── THE PRINTED FRAME, LOCATED (Wright, POS-1628, 2026-12-15) ──────────────────────────────────────────────────────────────────────
+//
+// THE SUBJECT IS THE OFFICE'S (office world2/tools/settlement-printout.mjs § printoutMessage, its first line), matched whole, so a
+// change on either side turns a test red instead of drifting (this side: ground-welcomes.test.mjs; the office pins the same shape).
+// A quiet printout has the same subject with noughts, and its commit may change no byte (an empty commit, or a relation identical to
+// the last one), which is why the subject and not the last commit to touch the file names P. The settlement's other commits are not
+// printouts: `settlement: household registry re-derived from the town at …`, the retired sweep's `settlement: sweep …`, a photograph,
+// a crossing-save, a hand refold.
+export const PRINTOUT_SUBJECT = /^settlement: S(\d+) printout — (\d+) written, (\d+) removed, (\d+) re-framed$/;
+
+/** The settlement a commit subject prints, or null when the subject is not a printout's. PURE. */
+export function printoutSettlement(subject) {
+  const m = PRINTOUT_SUBJECT.exec(String(subject ?? ""));
+  return m ? Number(m[1]) : null;
+}
+
+const commitOf = (repo, ref) => {
+  try { return git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).trim(); }
+  catch { bad(`${ref} is not a commit in ${repo}, so no printout can be located on it`); }
+};
+/**
+ * The printouts among `revs` (git log's own revision arguments), newest first: `[{ commit, settlement }]`. ALL reachable history, never
+ * only first parents: a branch that took main in as a merge's second parent (a weekly train) reaches main's newer printouts only through
+ * that parent. `--date-order` never lists a commit before one of its descendants, so the first is a printout no other listed one follows.
+ */
+const printoutsIn = (repo, revs) => {
+  const out = [];
+  for (const line of git(repo, ["log", "--date-order", "--format=%H %s", ...revs]).split("\n")) {
+    const settlement = printoutSettlement(line.slice(41));
+    if (settlement != null) out.push({ commit: line.slice(0, 40), settlement });
+  }
+  return out;
+};
+
+/**
+ * A COMMITTED READ'S FRAME: P, the latest printout reachable from `ref`, and the relation, the records and the households all at P.
+ * `marksAt(commit)` → the loader's records at that commit (the caller's own extraction: snapshot-export, the gate's § marksAt).
+ * → `{ commit, settlement, pairs, source: { marks, households } }`, for marks-fold.mjs § fold's `welcomes` (`{ pairs, source }`).
+ * FAILS CLOSED, a GroundWelcomesError naming which: no reachable printout; a latest printout that carries no relation; or a reachable
+ * printout that is neither P nor before it (two printouts, neither after the other: "latest" names no one commit). The read never
+ * falls back to the tip, an older printout, the last commit to touch the file, or a tag.
+ */
+export function printoutFrameAt(repo, ref, { marksAt }) {
+  const sha = commitOf(repo, ref);
+  const [p] = printoutsIn(repo, [sha]);
+  if (!p) bad(`no settlement printout is reachable from ${ref}, so the relation has no printed frame to be read at (a committed read stops here; it never reads the tip as the frame)`);
+  const [beside] = printoutsIn(repo, [sha, "--not", p.commit]);
+  if (beside) bad(`S${p.settlement}'s printout ${p.commit.slice(0, 9)} and S${beside.settlement}'s ${beside.commit.slice(0, 9)} are both reachable from ${ref} and neither follows the other, so no one printout is the latest; the read stops`);
+  const pairs = groundWelcomesAt(repo, p.commit);
+  if (!pairs) bad(`S${p.settlement}'s printout ${p.commit.slice(0, 9)}, the latest reachable from ${ref}, carries no ${GROUND_WELCOMES_REL}, so the read stops (it never falls back to an older printout or to the tip)`);
+  let households = null, text = null;
+  try { text = git(repo, ["show", `${p.commit}:WORLD/households.json`]); } catch { text = null; }
+  if (text != null) {
+    try { households = JSON.parse(text)?.households ?? null; }
+    catch (e) { bad(`WORLD/households.json at S${p.settlement}'s printout ${p.commit.slice(0, 9)} is unreadable (${e.message}), so the frame's holders cannot be read`); }
+  }
+  return { commit: p.commit, settlement: p.settlement, pairs, source: { marks: marksAt(p.commit), households } };
+}
+
+
+/**
+ * A THING'S VERSION, as the binding compares it: a digest of every authored field of the loader's record (body, geometry, owner,
+ * holder, value, requires, date, any data a class adds). Left out are where the record is FILED and not what it says: the id and slug,
+ * `household` (the loader's copy of `by`), `parent` (the directory's edge, which the office's comparison leaves out too) and every
+ * `_`-prefixed working field. The position is the WORLD position the loader composes, so a framing change that keeps it (the reparent
+ * verb) keeps the version. Read the same off the loader and off a snapshot export (the loader's records as JSON).
  */
 const FILED_NOT_SAID = new Set(["id", "slug", "household", "parent"]);
 export function recordVersion(mark) {
@@ -83,157 +225,80 @@ export function recordVersion(mark) {
 }
 
 /**
- * A mark's household in a fold over `households`: marks-fold.mjs § the household grain, `_cred = credHh(ownedBy(mk) ?? mk.household)`,
- * with `credHh(h) = households[h] ?? "solo:" + h`. A fold's published mark already carries it as `declared_household`.
+ * A mark's household in a fold over `households`, exactly as the fold derives it (marks-fold.mjs § the household grain,
+ * `credHh(ownedBy(mk) ?? mk.household)`): its owner, trimmed, else its maker, through the registry, else `solo:<handle>`. A raw
+ * record's own `declared_household` is never read: the fold derives that field, and an authored copy can name a household that no
+ * longer holds the mark.
  */
 export function householdIn(mark, households = null) {
-  if (mark?.declared_household) return mark.declared_household;
-  const handle = mark?.owned_by ?? mark?.household ?? mark?.by;
-  if (handle == null) return null;
+  const handle = ownedBy(mark) ?? mark?.household;
+  if (typeof handle !== "string" || !handle) return null;
   return households?.[handle] ?? `solo:${handle}`;
 }
 
+const indexOf = (marks) => { const m = new Map(); for (const r of marks ?? []) if (r?.id && !r._error && !m.has(r.id)) m.set(r.id, r); return m; };
+const authoredOf = (mark) => (isObj(mark?.[CONSENT_FIELD]) ? mark[CONSENT_FIELD] : {});
+
 /**
- * THE ENCODER, for the settlement's printout (Office world2/tools/settlement-printout.mjs, before its fold).
- *   seal        { settlement, snapshot, digest }: the sealed settlement these are the welcomes of
- *   lines       office ground-welcome.mjs § consentLines(welcomes, base): Map(groundId → { [thing]: "welcomed" | null })
- *   welcomes    the same § groundWelcomes(...) result: read ONLY to label each line's provenance (`seed`, `spoken`), never to decide one
- *   versions    the read's versions (town-stance.mjs § readVersionsAtSeal), or null: `claim` is `versions.get(thing).current.id`
- *   marks       the printed tree's records (marks-fold.mjs § loadMarks over the printout's WORLD/marks), which the fold will read; the
- *               loader's records and not a fold's published marks, which drop authored fields the version reads (§ recordVersion)
- *   households  the household registry the fold reads (WORLD/households.json's `households`)
- * → the carrier document. Throws when a line names a ground or thing the printed tree does not hold: a line that cannot be bound is
- * never written.
- *
- * EVERY PRINTOUT WRITES ONE, under its own seal: with no lines when the settlement resolved none or sealed before it recorded welcomes
- * (`lines` empty or absent). A carrier is never left from a prior settlement and never deleted, so the fold always reads the welcomes of
- * the settlement it prints.
+ * THE EFFECTIVE CONSENT of a target's grounds under a relation and its source frame. PURE.
+ *   target      the records being folded; `households` the registry the fold reads
+ *   pairs       the relation (§ readGroundWelcomes)
+ *   source      `{ marks, households }`: the frame the relation was printed with
+ * → `{ consent: Map(groundId → effective map), applied: [pair], removed: [pair], unbound: [{ pair, why }] }`. `applied` are the pairs that
+ * welcome on the target; `removed`, the source frame's authored welcomes the relation resolved away there.
  */
-export function encodeGroundWelcomes({ seal, lines, welcomes = null, versions = null, marks, households = null }) {
-  if (!isObj(seal) || !isStr(seal.settlement)) bad("the seal must name its settlement");
-  const byId = new Map((marks ?? []).filter((m) => m?.id && !m._error).map((m) => [m.id, m]));
-  const out = [];
-  const entries = lines instanceof Map ? [...lines] : Object.entries(lines ?? {});
-  for (const [ground, words] of entries) {
-    for (const [thing, word] of Object.entries(words ?? {})) {
-      if (word !== "welcomed" && word !== null) bad(`${ground} → ${thing}: a line's word is "welcomed" or null, not ${JSON.stringify(word)}`);
-      const g = byId.get(ground), t = byId.get(thing);
-      if (!g) bad(`${ground} → ${thing}: the printed tree holds no ground ${ground}`);
-      if (!t) bad(`${ground} → ${thing}: the printed tree holds no thing ${thing}`);
-      const holder = householdIn(g, households);
-      if (holder == null) bad(`${ground} → ${thing}: the ground has no household`);
-      const seed = welcomes?.seeds?.get?.(thing);
-      const spoken = welcomes?.spoken?.get?.(thing)?.get?.(holder)?.stance ?? null;
-      out.push({
-        ground, holder, thing, word,
-        record: recordVersion(t),
-        claim: versions?.get?.(thing)?.current?.id != null ? String(versions.get(thing).current.id) : null,
-        seed: !!seed && seed.ground === ground,
-        spoken: spoken === "welcomed" || spoken === "neutral" ? spoken : null,
-      });
+export function effectiveConsent(target, pairs, { households = null, source } = {}) {
+  const consent = new Map(), applied = [], removed = [], unbound = [];
+  if (!pairs) return { consent, applied, removed, unbound };
+  if (!source || !Array.isArray(source.marks)) bad("a relation is applied against the source frame it was printed with, and none was given");
+  const was = indexOf(source.marks), now = indexOf(target);
+  const why = (p) => {
+    const sg = was.get(p.ground), st = was.get(p.thing), tg = now.get(p.ground), tt = now.get(p.thing);
+    if (!sg || !st) return "the pair names a mark its own frame does not hold";
+    if (!tg || !tt) return "the thing or the ground is not in this tree";
+    const hs = householdIn(sg, source.households), ht = householdIn(tg, households);
+    if (hs == null || ht == null) return "the ground's household cannot be read, here or in its frame";
+    if (hs !== ht) return `the ground is held by ${ht} here, not ${hs} as in its frame`;
+    if (recordVersion(st) !== recordVersion(tt)) return "the thing is not the version its frame held";
+    return null;
+  };
+  const mapOf = (groundId) => { if (!consent.has(groundId)) consent.set(groundId, { ...authoredOf(now.get(groundId)) }); return consent.get(groundId); };
+  const listed = new Set(pairs.map((p) => `${p.ground}\u0000${p.thing}`));
+  // the frame's own authored welcomes the relation does not list: resolved away (a neutral), where the pair still binds
+  for (const [groundId, ground] of was) {
+    for (const [thing, word] of Object.entries(authoredOf(ground))) {
+      if (word !== "welcomed" || listed.has(`${groundId}\u0000${thing}`)) continue;
+      const pair = { thing, ground: groundId };
+      const w = why(pair);
+      if (w) { if (now.has(groundId) && now.has(thing)) unbound.push({ pair, why: w }); continue; }
+      const map = mapOf(groundId);
+      if (map[thing] === "welcomed") { delete map[thing]; removed.push(pair); }
     }
   }
-  out.sort((a, b) => (a.ground === b.ground ? (a.thing < b.thing ? -1 : a.thing > b.thing ? 1 : 0) : a.ground < b.ground ? -1 : 1));
-  return readGroundWelcomes({
-    format: GROUND_WELCOMES_FORMAT, version: GROUND_WELCOMES_VERSION,
-    seal: { settlement: String(seal.settlement), snapshot: seal.snapshot != null ? String(seal.snapshot) : null, digest: seal.digest != null ? String(seal.digest) : null },
-    lines: out,
-  });
-}
-
-/** The carrier's bytes: one line per welcome, sorted, so a printout's diff shows which welcomes moved. */
-export function serializeGroundWelcomes(doc) {
-  const d = readGroundWelcomes(doc);
-  const head = JSON.stringify({ format: d.format, version: d.version, seal: d.seal });
-  return `${head.slice(0, -1)},\n "lines": [${d.lines.map((l) => `\n  ${JSON.stringify(l)}`).join(",")}${d.lines.length ? "\n " : ""}]\n}\n`;
-}
-
-/** THE READER: a carrier document (or its text), validated whole. Throws GroundWelcomesError on any malformed part; never empties one. */
-export function readGroundWelcomes(input) {
-  let doc = input;
-  if (typeof input === "string") { try { doc = JSON.parse(input); } catch (e) { bad(`not JSON (${e.message})`); } }
-  if (!isObj(doc)) bad("not a JSON object");
-  if (doc.format !== GROUND_WELCOMES_FORMAT) bad(`format ${JSON.stringify(doc.format ?? null)}, not ${GROUND_WELCOMES_FORMAT}`);
-  if (doc.version !== GROUND_WELCOMES_VERSION) bad(`version ${JSON.stringify(doc.version ?? null)}: this World reads version ${GROUND_WELCOMES_VERSION} only`);
-  if (!isObj(doc.seal) || !isStr(doc.seal.settlement)) bad("the seal must name its settlement");
-  if (!Array.isArray(doc.lines)) bad("no lines array");
-  const seen = new Set();
-  const lines = doc.lines.map((l, i) => {
-    const at = `line ${i + 1}`;
-    if (!isObj(l)) bad(`${at} is not an object`);
-    for (const k of ["ground", "holder", "thing"]) if (!isStr(l[k])) bad(`${at} has no ${k}`);
-    if (l.word !== "welcomed" && l.word !== null) bad(`${at}: word is "welcomed" or null`);
-    if (typeof l.record !== "string" || !HEX64.test(l.record)) bad(`${at}: record is the thing's version digest (64 hex)`);
-    if (l.claim !== null && !isStr(l.claim)) bad(`${at}: claim is the office's version id or null`);
-    if (typeof l.seed !== "boolean") bad(`${at}: seed is true or false`);
-    if (l.spoken !== null && l.spoken !== "welcomed" && l.spoken !== "neutral") bad(`${at}: spoken is "welcomed", "neutral" or null`);
-    if (l.ground === l.thing) bad(`${at}: a ground does not welcome itself`);
-    const key = `${l.ground}\u0000${l.thing}`;
-    if (seen.has(key)) bad(`${at}: a second line for ${l.thing} on ${l.ground}`);
-    seen.add(key);
-    return { ground: l.ground, holder: l.holder, thing: l.thing, word: l.word, record: l.record, claim: l.claim, seed: l.seed, spoken: l.spoken };
-  });
-  return Object.freeze({ format: doc.format, version: doc.version, seal: Object.freeze({ settlement: doc.seal.settlement, snapshot: doc.seal.snapshot ?? null, digest: doc.seal.digest ?? null }), lines: Object.freeze(lines) });
-}
-
-/**
- * Which lines bind to these records, and the consent each named ground reads with them. PURE.
- * → `{ consent: Map(groundId → the ground's effective consent map), applied: [line], unbound: [{ line, why }] }`
- */
-export function effectiveConsent(marks, doc, { households = null } = {}) {
-  const consent = new Map(), applied = [], unbound = [];
-  if (!doc) return { consent, applied, unbound };
-  const byId = new Map();
-  for (const m of marks ?? []) if (m?.id && !m._error && !byId.has(m.id)) byId.set(m.id, m);
-  for (const line of doc.lines) {
-    const ground = byId.get(line.ground), thing = byId.get(line.thing);
-    let why = null;
-    if (!ground) why = "the ground is not in this tree";
-    else if (!thing) why = "the thing is not in this tree";
-    else if (householdIn(ground, households) !== line.holder) why = `the ground is held by ${householdIn(ground, households)}, not ${line.holder}`;
-    else if (recordVersion(thing) !== line.record) why = "the thing is not the version the welcome was resolved for";
-    if (why) { unbound.push({ line, why }); continue; }
-    const authored = consent.get(line.ground) ?? { ...(isObj(ground[CONSENT_FIELD]) ? ground[CONSENT_FIELD] : {}) };
-    // the office's withWelcomes, line for line: a word already on the ground's own map that says opposed stays opposed; null is a neutral,
-    // the welcome's absence, which removes an authored welcomed
-    if (authored[line.thing] === "opposed") { unbound.push({ line, why: "the ground's own map opposes the thing" }); consent.set(line.ground, authored); continue; }
-    if (line.word === null) delete authored[line.thing]; else authored[line.thing] = line.word;
-    consent.set(line.ground, authored);
-    applied.push(line);
+  // the listed pairs: a welcome on the target where the pair still binds; an authored `opposed` there stays opposed
+  for (const pair of pairs) {
+    const w = why(pair);
+    if (w) { unbound.push({ pair, why: w }); continue; }
+    const map = mapOf(pair.ground);
+    if (map[pair.thing] === "opposed") { unbound.push({ pair, why: "the ground's own map opposes the thing" }); continue; }
+    map[pair.thing] = "welcomed";
+    applied.push(pair);
   }
-  return { consent, applied, unbound };
+  return { consent, applied, removed, unbound };
 }
 
 /**
- * THE FOLD'S VIEW (marks-fold.mjs § fold, `welcomes`): the bound lines laid beside each named ground's consent map, where
- * consent.mjs § consentMap reads them, for as long as the caller holds the view. `lift()` takes every one away again. The records'
- * own fields are not touched: the view is a non-enumerable symbol property, which no JSON, spread or structured clone carries.
+ * THE FOLD'S VIEW (marks-fold.mjs § fold, `welcomes: { pairs, source }`): each named ground's effective map laid beside its own consent
+ * map, where consent.mjs § consentMap reads it, for as long as the caller holds the view. `lift()` takes every one away again. The
+ * records' own fields are not touched: the view is a non-enumerable symbol property, which no JSON, spread or structured clone carries.
  */
-export function overlayGroundWelcomes(marks, doc, { households = null } = {}) {
-  const { consent, applied, unbound } = effectiveConsent(marks, doc, { households });
+export function overlayGroundWelcomes(marks, welcomes, { households = null } = {}) {
+  const { consent, applied, removed, unbound } = effectiveConsent(marks, welcomes?.pairs ?? null, { households, source: welcomes?.source });
   const laid = [];
   for (const m of marks ?? []) {
     if (!m?.id || !consent.has(m.id) || Object.prototype.hasOwnProperty.call(m, EFFECTIVE_CONSENT)) continue;
     Object.defineProperty(m, EFFECTIVE_CONSENT, { value: Object.freeze({ ...consent.get(m.id) }), configurable: true, enumerable: false, writable: false });
     laid.push(m);
   }
-  return { applied, unbound, lift() { for (const m of laid) delete m[EFFECTIVE_CONSENT]; laid.length = 0; } };
-}
-
-/** The carrier in a tree: null when there is none (the old World), the validated document when there is, and a throw when it is malformed. */
-export function loadGroundWelcomes(path) {
-  if (!existsSync(path)) return null;
-  return readGroundWelcomes(readFileSync(path, "utf8"));
-}
-
-/** The carrier committed at `ref` (main's, for a pull request's projection and gate): null when that commit has none; a throw when malformed. */
-export function groundWelcomesAt(repo, ref) {
-  let text;
-  try { execFileSync("git", ["-C", repo, "rev-parse", "--verify", "-q", `${ref}^{commit}`], { stdio: ["ignore", "pipe", "pipe"] }); }
-  catch { bad(`${ref} is not a commit in ${repo}, so whether it carries welcomes cannot be read`); }
-  try { execFileSync("git", ["-C", repo, "cat-file", "-e", `${ref}:${GROUND_WELCOMES_REL}`], { stdio: ["ignore", "pipe", "pipe"] }); }
-  catch { return null; }
-  try { text = execFileSync("git", ["-C", repo, "show", `${ref}:${GROUND_WELCOMES_REL}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 }); }
-  catch (e) { bad(`at ${ref} could not be read (${String(e.stderr ?? e.message).trim().slice(0, 160)})`); }
-  return readGroundWelcomes(text);
+  return { applied, removed, unbound, lift() { for (const m of laid) delete m[EFFECTIVE_CONSENT]; laid.length = 0; } };
 }
