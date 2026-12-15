@@ -26,7 +26,8 @@ import { WORLD_PIN_ROOT } from "../src/world-tool.mjs";
 const store = await startStore({ db: "pos1629_sealed_ground_welcomes" });
 after(() => store.stop());
 const skip = store.skip ?? false;
-const { asOffice, seed, speak } = settlementRig(store);
+const { owner, asOffice, seed, speak } = settlementRig(store);
+const ownerQ = (sql, args) => owner((c) => c.query(sql, args));
 
 const pinned = async (name) => import(pathToFileURL(join(WORLD_PIN_ROOT, "tools", name)).href);
 const { fold, loadMarks } = await pinned("marks-fold.mjs");
@@ -44,7 +45,7 @@ const linesOf = async (S) => { resetSettlementCaches(); return asOffice((p) => s
 const plain = (lines) => Object.fromEntries([...lines].map(([g, w]) => [g, { ...w }]));
 
 // THE PRINTED TREE: the marks the printout wrote, as the World's tree loader reads them (records, not a fold's published marks)
-const rec = (m) => [m.slug, `---\nkind: ${m.kind}\nby: ${m.owner}\ndate: ${m.data.date}\nat: { x: ${m.geometry.at.x}, y: ${m.geometry.at.y} }\nextent: { w: ${m.geometry.extent.w}, h: ${m.geometry.extent.h} }\n---\n\n${m.body}\n`];
+const rec = (m) => [m.slug, `---\nkind: ${m.kind}\nby: ${m.owner}\n${m.data.owned_by ? `owned_by: ${m.data.owned_by}\n` : ""}date: ${m.data.date}\nat: { x: ${m.geometry.at.x}, y: ${m.geometry.at.y} }\nextent: { w: ${m.geometry.extent.w}, h: ${m.geometry.extent.h} }\n---\n\n${m.body}\n`];
 function printedTree(marks, { households = {} } = {}) {
   const world = tempDir("pos1629-world-");
   for (const [slug, text] of marks.map(rec)) {
@@ -91,6 +92,65 @@ test("THE SEAL'S WELCOME REACHES THE WORLD'S FOLD: the real bridge's line, carri
   // THE ABSENCE S DECIDED: the crate's neutral line is left out, named with the seal's own decision, and nothing comes back
   assert.deepEqual(out, { path: GROUND_WELCOMES_REL, lines: 1, omitted: [{ ground: "ann/plot", thing: "bo/crate", word: null, absent: [{ id: "bo/crate", held: "town-return" }] }], applies: true });
   assert.equal(loadMarks(join(world, "WORLD", "marks")).some((m) => m.id === "bo/crate"), false, "no record is resurrected");
+});
+
+// ── RULE 3'S SEED, PROVED IN THE RECORD (POS-1316 → POS-1628): no word from the ground's holder, the welcome is the gift's ─────────────
+// dom takes sol's bottle and sets it down on sol's tray; sol answers that set-down "welcomed", which gives dom the bottle (rule 4) and, the
+// tray being the giving household's ground, welcomes it there (rule 3). Everything is the real read: the hold acts and the owner's word in
+// the store with the households their rows recorded, the bottle's one locked claim, S10's World KEPT under its digest (the settlement in
+// force at the word, sealed after the set-down) standing the bottle on the tray, and S11 sealing the gift. Invented throughout.
+const box2 = (g) => `((${g.at.x - g.extent.w / 2},${g.at.y - g.extent.h / 2}),(${g.at.x + g.extent.w / 2},${g.at.y + g.extent.h / 2}))`;
+const GIFT = {
+  plot: { slug: "sol/plot", kind: "parcel", owner: "sol", body: "Sol's plot.", geometry: { at: { x: 100, y: 100 }, extent: { w: 25, h: 25 } }, parent: null, data: { date: "2026-09-01T00:00:00Z", tier: "market" } },
+  tray: { slug: "sol/tray", kind: "sited", owner: "sol", body: "A welcome tray.", geometry: { at: { x: 100, y: 100 }, extent: { w: 4, h: 4 } }, parent: null, data: { date: "2026-09-02T00:00:00Z", tier: "market" } },
+  bottle: { slug: "sol/bottle", kind: "sited", owner: "sol", body: "A bottle.", geometry: { at: { x: 100, y: 100 }, extent: { w: 0.4, h: 0.4 } }, parent: null, data: { date: "2026-09-03T00:00:00Z", tier: "market", owned_by: "dom" } },
+};
+const GIFT_HOUSES = { sol: "hh:sols-house", dom: "hh:doms-house" };
+let giftClaim = null;
+async function sealTheGift() {
+  const before = async (c) => {
+    for (const [h, hh] of Object.entries(GIFT_HOUSES)) await c.query("INSERT INTO law_projection (law_sha, kind, path, key, data) VALUES ($1, 'roster', 'WORLD/households.json', $2, $3)", [LAW_SHA, h, JSON.stringify({ household: hh })]);
+    const b = GIFT.bottle;
+    giftClaim = String((await c.query(
+      `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, submitted_at, decided_at)
+       VALUES (500, 'sited', 'sol', 'hh:sols-house', 'locked', $1, $2, $3::box, 0, $4, $5, '2026-09-20T00:00:00Z', '2026-09-21T00:00:00Z') RETURNING id`,
+      [b.body, JSON.stringify({ slug: b.slug, ...b.geometry }), box2(b.geometry), JSON.stringify({ by: "sol", date: b.data.date }), b.slug])).rows[0].id);
+    const act = async (at, actor, cls, action, payload, household) => (await c.query(
+      "INSERT INTO acts (at, actor, action, object, class, payload, household) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+      [at, actor, action, b.slug, cls, JSON.stringify(payload), household])).rows[0].id;
+    await act("2026-10-01T10:00:00Z", "dom", "holding", "take", { thing: b.slug, holder: "dom", previous_holder: null }, "hh:doms-house");
+    const drop = await act("2026-10-01T12:00:00Z", "dom", "holding", "drop", { thing: b.slug, holder: null, previous: "dom" }, "hh:doms-house");
+    await act("2026-10-02T12:00:00Z", "sol", "stance", "declare-stance-on", { stance: "welcomed", by: "sol", answers: "set-down", act: { act_id: String(drop), by: "dom" } }, "hh:sols-house");
+  };
+  // sealWords: none spoken, but S11 is sealed through the stance acts there are (the gift's word)
+  const { s10 } = await seed({ sealWords: [], s11Marks: [GIFT.plot, GIFT.tray, GIFT.bottle], s11Stances: WELCOMES_ON, before });
+  // S10's World, kept under its digest, as the page keeps it: the bottle stands on sol's sovereign tray, on sol's plot
+  const kept = { marks: [
+    { id: "sol/plot", kind: "parcel", by: "sol", declared_household: "hh:sols-house", sovereign: true },
+    { id: "sol/tray", kind: "sited", by: "sol", declared_household: "hh:sols-house", sovereign: true, placementParent: "sol/plot" },
+    { id: "sol/bottle", kind: "sited", by: "sol", declared_household: "hh:sols-house", placementParent: "sol/tray" }] };
+  await ownerQ("INSERT INTO world_snapshot_folds (digest, state) VALUES ($1, $2)", [s10, JSON.stringify(kept)]);
+}
+
+test("RULE 3'S SEED, END TO END: a proved gift on the giver's tray, with no word from the ground, is carried seed: true, spoken: null, on its real claim, and the World folds the bottle home; with no carrier it is market", { skip }, async () => {
+  await sealTheGift();
+  const got = await linesOf(await header());
+  assert.equal(got.applies, true);
+  assert.equal(got.welcomes.spoken.size, 0, "no ground word was spoken: the welcome is the gift's alone");
+  assert.deepEqual([...got.welcomes.seeds.keys()], ["sol/bottle"], "the real resolveTransfers proved one seed");
+  assert.equal(got.welcomes.seeds.get("sol/bottle").ground, "sol/tray", "on the ground the kept World stood the bottle on");
+  assert.equal(got.versions.get("sol/bottle")?.current?.id != null && String(got.versions.get("sol/bottle").current.id), giftClaim, "the seal's own version of the bottle");
+  assert.deepEqual(plain(got.lines), { "sol/tray": { "sol/bottle": "welcomed" } }, "consentLines puts the seed's welcome on the tray it names");
+  const world = printedTree([GIFT.plot, GIFT.tray, GIFT.bottle], { households: GIFT_HOUSES });
+  const out = await writeSealedGroundWelcomes(world, SEAL(), { ...got, held: new Map() });
+  assert.deepEqual([out.lines, out.omitted], [1, []]);
+  const [line] = loadGroundWelcomes(join(world, GROUND_WELCOMES_REL)).lines;
+  assert.deepEqual({ ...line, record: line.record.length }, { ground: "sol/tray", holder: "hh:sols-house", thing: "sol/bottle", word: "welcomed", record: 64, claim: giftClaim, seed: true, spoken: null },
+    "seed and spoken kept apart: a proved gift, no ground word, on the bottle's real claim");
+  const withIt = tierIn(world, "sol/bottle");
+  assert.equal(withIt.tier, "home", "the gift's welcome reaches the printed World");
+  assert.deepEqual(withIt.receipt.applied.map((l) => [l.ground, l.thing, l.seed]), [["sol/tray", "sol/bottle", true]]);
+  assert.equal(tierIn(world, "sol/bottle", { carrier: false }).tier, "market", "without the carrier the World prints market, as S232 printed the bottle");
 });
 
 test("AN ABSENCE THE SEAL DID NOT DECIDE IS REFUSED BY NAME: the same crate line with no held entry stops the printout, and no carrier is written", { skip }, async () => {
