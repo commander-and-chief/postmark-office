@@ -182,7 +182,7 @@ test("P3 · THE SPARK VERB: image is its main field, picture its older name, and
 
 // ── P4 ──────────────────────────────────────────────────────────────────────
 
-test("P4 · THE NAMED FALLBACK: an off-host, a structured and a ledger-unheld picture are kept exactly in picture, and read back whole", { skip: SKIP }, async () => {
+test("P4 · THE NAMED FALLBACK: an off-host and a ledger-unheld picture are kept exactly in picture and read back whole; a structured one is the World's refusal, as before",{ skip: SKIP }, async () => {
   await setup(); holdAll();
   // a structured picture is the World's to judge, as it always was: its spark law (tools/spark.mjs) refuses it in its own words, at the
   // leave door and the completion planner alike, before anything is written; it is never promoted, stringified or written to image
