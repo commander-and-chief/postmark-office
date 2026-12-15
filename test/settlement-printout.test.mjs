@@ -148,6 +148,11 @@ test("1 · PRINT, DELAYED PAST A HOUSEHOLD CHANGE: the sealed delta and nothing 
     await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('otter', 1, 'Otter', ARRAY['sable'], '2026-11-03', 'sable', '[]')`);
     await c.query("UPDATE marks SET household = 'hh:otter' WHERE slug = $1", [NEW]);
   });
+  // POS-1629, BEFORE THE FOLD AND OVER A STALE ONE: main carries an earlier carrier that cannot be read. The World's fold never reads a
+  // malformed carrier as empty (it refuses), so this printout folds only if it wrote its own seal's carrier first, over this one.
+  writeFileSync(join(WORLD, "WORLD", "ground-welcomes.json"), `${JSON.stringify({ format: "postmark-ground-welcomes", version: 1, seal: { settlement: "S0" }, lines: "a stale carrier no fold can read" })}\n`);
+  git(WORLD, "add", "WORLD/ground-welcomes.json");
+  git(WORLD, "commit", "-qm", "an earlier settlement's carrier, unreadable");
   // WLD-224, THE WIRING: the pinned World predates tools/parcel-captures.mjs, so a recording stand-in of its interface sits in this
   // World's tools/ (untracked: the printout stages WORLD/ only) and answers what the World would for no capture. The printout must ask
   // it of the fold it just wrote, over what it published, with main's pre-print parents (settlement-printout-parcel-captures.test.mjs
