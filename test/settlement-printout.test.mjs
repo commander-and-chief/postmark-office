@@ -182,8 +182,16 @@ export function parcelCaptures({ state, publishedIds, priorParentOf }) {
   const newPath = out.written[0].path;
   assert.ok(touched.includes(newPath) && touched.includes(takenRow.path) && touched.includes("WORLD/settlement-publications.json"), touched.join(", "));
   assert.ok(touched.every((p) => p === newPath || p === takenRow.path || p === "WORLD/settlement-publications.json" || p.startsWith(dirname(takenRow.path))
-    || ["WORLD/world-state.json", "WORLD/INDEX.md", "WORLD/region-outsiders.json", "WORLD/region-outsiders.md", "WORLD/containment.json"].includes(p)),
+    || ["WORLD/world-state.json", "WORLD/INDEX.md", "WORLD/region-outsiders.json", "WORLD/region-outsiders.md", "WORLD/containment.json"].includes(p)
+    || p === "WORLD/ground-welcomes.json"),
     `the delta and the derived files only, no field-order rewrites: ${touched.join(", ")}`);
+  // POS-1629: the seal's ground welcomes are part of its printout commit, under its own seal; this one records none, so none is carried
+  const carried = JSON.parse(git(WORLD, "show", "HEAD:WORLD/ground-welcomes.json"));
+  assert.equal(carried.seal.settlement, `S${S2.sealed_settlement}`, "the carrier names the seal it prints");
+  assert.equal(carried.seal.digest, S2.digest);
+  assert.equal(typeof carried.seal.snapshot, "string", "and its snapshot");
+  assert.deepEqual(carried.lines, [], "a seal with no welcomes carries an explicit empty list, never none");
+  assert.deepEqual(out.ground_welcomes, { path: "WORLD/ground-welcomes.json", lines: 0, omitted: [], applies: out.ground_welcomes.applies }, "and the report says so");
 
   const [row] = await read("SELECT slug, kind, owner, body, geometry, data FROM marks WHERE slug = $1", [NEW]);
   assert.equal(readFileSync(join(WORLD, newPath), "utf8"), renderRecord(row), "the bytes are the one serializer's, from the sealed row");
@@ -255,12 +263,18 @@ test("4 · EVERY SETTLEMENT IS PRINTED: one that changed nothing is an EMPTY pri
     (e) => e.reason === "since-window-after-cutover" && /Remove SETTLEMENT_SINCE_WINDOW/.test(e.detail));
   const dry = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 2, dryRun: true }));
   assert.deepEqual([dry.status, dry.quiet], ["dry", true]);
-  assert.equal(git(WORLD, "status", "--porcelain", "--", "WORLD").trim(), "", "and it wrote nothing");
+  // a dry run writes what the real one would, so its fold reads them (POS-1629): here, no mark, only its seal's ground welcomes
+  assert.equal(git(WORLD, "status", "--porcelain", "--", "WORLD").trim(), "M WORLD/ground-welcomes.json", "and it wrote no mark");
+  git(WORLD, "checkout", "--", "WORLD/ground-welcomes.json");   // the caller discards a dry run's tree (settlement-auto.sh: a scratch clone)
   const out = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 2 }));
   assert.equal(out.status, "quiet");
   assert.equal(git(WORLD, "rev-parse", "HEAD^").trim(), head, "one commit on main");
   assert.equal(out.commit, git(WORLD, "rev-parse", "HEAD").trim());
-  assert.equal(git(WORLD, "diff", "--name-only", head, "HEAD").trim(), "", "and it is empty");
+  // POS-1629: it moves no mark; the one file it carries is its own seal's ground welcomes, which name the seal and so move with every
+  // settlement. A carrier is never a publication, so the settlement stays `quiet`.
+  assert.equal(git(WORLD, "diff", "--name-only", head, "HEAD").trim(), "WORLD/ground-welcomes.json", "and it moves no mark");
+  assert.equal(JSON.parse(git(WORLD, "show", "HEAD:WORLD/ground-welcomes.json")).seal.settlement, `S${S3.sealed_settlement}`, "its own seal's carrier, not the last printout's");
+  assert.match(git(WORLD, "log", "-1", "--format=%B"), /changed no mark on main: its printout carries only its seal's ground welcomes/);
   assert.match(git(WORLD, "log", "-1", "--format=%s").trim(), new RegExp(`^settlement: S${S3.sealed_settlement} printout — 0 written, 0 removed, 0 re-framed$`));
   const tag = await asClearing((q) => tagSettlement(q, { world: WORLD, window: WIN + 2, commit: out.commit }));
   assert.equal(tag.status, "tagged", "its own tag on its own commit, never a second number on another settlement's");

@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // settlement-printout.mjs — THE SETTLEMENT PRINTS ITSELF (POS-1025, the office half of POS-365).
 //
-//   node world2/tools/settlement-printout.mjs print  --world <clone at main> --window <W> [--since-window <W0>] [--dry-run]
+//   node world2/tools/settlement-printout.mjs print  --world <clone at main> --window <W> [--since-window <W0>] [--town-repo <town clone>] [--dry-run]
 //   node world2/tools/settlement-printout.mjs tag    --world <clone> --window <W> --commit <sha> [--dry-run]
 //   node world2/tools/settlement-printout.mjs record --window <W> --commit <sha>
 //
 //   env: WORLD2_CLEARING_URL = postgres://clearing_job:… (reads the seal; `record` calls record_printout)
+//        TOWN_CLONE = the town clone S's cleared fold reads, when S has ground welcomes (POS-1629; --town-repo wins, default the
+//        office's town-clone/, as settlement-auto.sh's)
 //
 // EXIT CODES: 0 done (or already done, the same) · 1 REFUSED, with the reason as a JSON body on stdout
 //             · 2 a bad argument or a missing credential.
@@ -37,6 +39,12 @@
 //   WORLD/settlement-publications.json               the registry AS SEALED at S's window (095), written
 //                                                    over the last printout's file: kept rows keep their
 //                                                    bytes and place, removed rows go, printed rows are set
+//   WORLD/ground-welcomes.json                       the ground welcomes S sealed (POS-1629, World POS-1628): the
+//                                                    office's own lines (ground-welcome.mjs § consentLines over
+//                                                    S's cleared fold, with S's words), encoded by the World's
+//                                                    pinned encoder against the printed tree, BEFORE the fold;
+//                                                    every printout writes its own seal's, empty when it has none
+//                                                    (§ writeSealedGroundWelcomes)
 //   the derived files                                the world's own fold (tools/marks-fold.mjs --stakes),
 //                                                    over the store's stakes at S's town sha
 //
@@ -53,6 +61,8 @@
 //     printout names the mark and prints nothing, and the next settlement's delta carries it.
 //   · a settlement older than one already printed: a stale replay never moves canon backwards.
 //   · a seal before 095 (no number), or no last printout to measure from (the cutover names one).
+//   · a sealed ground welcome naming a record the printed tree does not hold, when S decided no taking for it
+//     (ground-welcomes-unbound), or one that cannot be read off S (ground-welcomes-unread).
 //
 // It commits on the clone (`settlement: S<n> printout …`, the subject return-past-takes and POS-614 read)
 // and never pushes: the crossing pushes, then `tag`, then `record`.
@@ -302,7 +312,107 @@ export async function worldVerbsForPrintout(world) {
   return import(pathToFileURL(join(world, "tools", "reparent-keep-world.mjs")).href);
 }
 
-export async function printSettlement(q, { world, window, sinceWindow = null, dryRun = false, stakes = null }) {
+// ── THE GROUND WELCOMES S SEALED, CARRIED INTO THE WORLD'S FOLD (POS-1629; World POS-1628) ───────────────────────────────────
+//
+// S232 printed market where the settlement held home: the office's settlement folds a ground holder's spoken welcome and rule 3's seed
+// (POS-1316) onto the fold's input, and the printed World's fold never had them. The World's answer (POS-1628) is a carrier,
+// WORLD/ground-welcomes.json, that its fold reads beside the marks. This writes it, and decides nothing: the LINES are the office's own
+// (ground-welcome.mjs § groundWelcomes → § consentLines), read exactly as the settlement's own fold reads them (world-settlement.mjs §
+// settlementTakesAway: the seal's words when its recorded decision counts them, § wordsAtSeal, else none; a seal that recorded no welcomes
+// carries none; the cleared fold of S's own sources as the base), and the World's encoder only binds each line to the printed record.
+//
+// THE WORLD CODE IS THE PINNED COPY (POS-1078 /c, "Pin it, and the World waits"): the encoder and the tree loader are read from
+// src/world-pins/ (the reviewed closure, tools/world-pins.mjs), never from the clone's tools/, which until the World merges does not hold
+// the encoder at all, and after it may hold something unreviewed.
+
+/** The pinned World modules the carrier needs: the encoder and the tree loader, from src/world-pins/ (§ above). */
+async function pinnedWelcomeCarrier() {
+  const { WORLD_PIN_ROOT } = await import("../../src/world-tool.mjs");
+  const at = (name) => pathToFileURL(join(WORLD_PIN_ROOT, "tools", name)).href;
+  const [gw, mf] = await Promise.all([import(at("ground-welcomes.mjs")), import(at("marks-fold.mjs"))]);
+  return { ...gw, loadMarks: mf.loadMarks };
+}
+
+/**
+ * S's ground-welcome lines, as its settlement folded them: `{ lines, welcomes, versions, applies }`. The words are the seal's (§ wordsAtSeal)
+ * only when its recorded stance decision counts them; a seal that recorded no welcomes (`welcomesApply: false`) has no lines, and nothing is
+ * folded for it. With words, the base is S's CLEARED fold (its sources, no word), which § consentLines reads, exactly as the settlement's.
+ */
+export async function sealedWelcomeLines(q, S, { world, townRepo = null }) {
+  const ws = await import("../../src/world-settlement.mjs");
+  const { groundWelcomes } = await import("../../src/ground-welcome.mjs");
+  const p = { query: q };
+  const words = ws.stancesOf(S).counts ? await ws.wordsAtSeal(p, S, { worldRepo: world }) : ws.NO_WORDS;
+  const versions = words.versions ?? null;
+  if (words.welcomesApply === false) return { lines: new Map(), welcomes: null, versions, applies: false };
+  const read = (houseOf) => groundWelcomes({ words: words.words ?? [], transfers: words.transfers?.proved ?? null, houseOf, versions });
+  // nothing spoken and nothing proved has no line, whatever the households: answered without folding the World
+  if (read((h) => h).empty) return { lines: new Map(), welcomes: null, versions, applies: true };
+  if (S.register_digest && !(townRepo && existsSync(townRepo)))
+    throw new PrintoutRefusal("ground-welcomes-unread", `S${S.sealed_settlement}'s ground welcomes are read against its cleared fold, whose households and stakes come from the town at ${String(S.town_sha).slice(0, 12)}, and no town checkout was given (--town-repo, or TOWN_CLONE): nothing was printed`);
+  const base = ws.foldOver(await ws.settlementFoldInputs(p, S, { worldRepo: world, townRepo }));
+  const hh = base.households ?? {};
+  const welcomes = read((h) => hh[h] ?? h);
+  const { consentLines } = await import("../../src/ground-welcome.mjs");
+  return { lines: consentLines(welcomes, base), welcomes, versions, applies: true };
+}
+
+/**
+ * THE ABSENCES S ALREADY DECIDED (Bevel, POS-1628): a line is read off S's cleared fold, and a mark S took or returned (a town return, a
+ * limit, any entry of its held list, 095) stands there and is not printed. Such a line is left out of the carrier, named, and nothing is
+ * decided about it here: no record comes back and no second decision is made. A line naming a record that is absent for any OTHER reason is
+ * kept, so the encoder refuses it by name. PURE. `printed` is the printed tree's ids; `held` is S's held list, slug → entry.
+ */
+export function welcomeLinesForPrint(lines, { printed, held }) {
+  const kept = new Map();
+  const omitted = [];
+  for (const [ground, words] of lines ?? []) {
+    for (const [thing, word] of Object.entries(words ?? {})) {
+      const absent = [ground, thing].filter((id) => !printed.has(id));
+      if (absent.length && absent.every((id) => held.has(id))) {
+        omitted.push({ ground, thing, word, absent: absent.map((id) => ({ id, held: held.get(id)?.held ?? null })) });
+        continue;
+      }
+      if (!kept.has(ground)) kept.set(ground, {});
+      kept.get(ground)[thing] = word;
+    }
+  }
+  return { lines: kept, omitted };
+}
+
+/**
+ * WRITES S's CARRIER into the printed tree, before the fold: every printout writes its own seal's, with no lines when S has none, so a prior
+ * settlement's file is never left standing. The marks the encoder binds to are the PRINTED tree's loader records (the fold's input), never
+ * a fold's published marks, which drop authored fields. → `{ path, lines, omitted, applies }` for the receipt.
+ */
+export async function writeSealedGroundWelcomes(world, S, { lines, welcomes, versions, applies, held }) {
+  const gw = await pinnedWelcomeCarrier();
+  const marks = gw.loadMarks(join(world, MARKS_REL));
+  const printed = new Set(marks.filter((m) => m?.id && !m._error).map((m) => m.id));
+  const kept = welcomeLinesForPrint(lines, { printed, held });
+  const householdsPath = join(world, "WORLD", "households.json");
+  const households = existsSync(householdsPath) ? JSON.parse(readFileSync(householdsPath, "utf8")).households ?? null : null;
+  let doc;
+  try {
+    // the seal by its settlement's name, `S<n>`, as the World's carrier names it (its fixture: "S999")
+    doc = gw.encodeGroundWelcomes({ seal: { settlement: `S${S.sealed_settlement}`, snapshot: S.id, digest: S.digest }, lines: kept.lines, welcomes, versions, marks, households });
+  } catch (e) {
+    // only a line the printed tree cannot bind is the seal's unbound welcome; any other refusal of the encoder is a fault, said as itself
+    if (e instanceof gw.GroundWelcomesError && /the printed tree holds no /.test(e.message))
+      throw new PrintoutRefusal("ground-welcomes-unbound", `${e.message}. S${S.sealed_settlement} resolved that welcome and decided no taking for the record it names, so it cannot be carried and is not dropped: nothing was printed`);
+    throw e;
+  }
+  writeFileSync(join(world, gw.GROUND_WELCOMES_REL), gw.serializeGroundWelcomes(doc));
+  return { path: gw.GROUND_WELCOMES_REL, lines: doc.lines.length, omitted: kept.omitted, applies };
+}
+
+/** The seal's held list (095) as slug → entry. PURE. */
+const heldEntriesOf = (header) => {
+  const v = typeof header?.held === "string" ? JSON.parse(header.held) : header?.held;
+  return new Map((Array.isArray(v) ? v : []).map((e) => [String(e.slug), e]));
+};
+
+export async function printSettlement(q, { world, window, sinceWindow = null, dryRun = false, stakes = null, townRepo = null }) {
   world = resolve(world);
   const head = git(world, ["rev-parse", "HEAD"]).trim();
   if (git(world, ["status", "--porcelain", "--", "WORLD"]).trim())
@@ -425,6 +535,9 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   const registryText = `${JSON.stringify({ ...prev, published }, null, 2)}\n`;
   if (registryText !== prevText) writeFileSync(join(world, REGISTRY_REL), registryText);
 
+  // S's ground welcomes, beside the printed marks and BEFORE the fold that reads them (POS-1629, § writeSealedGroundWelcomes)
+  const groundWelcomes = await writeSealedGroundWelcomes(world, S, { ...(await sealedWelcomeLines(q, S, { world, townRepo })), held: heldEntriesOf(S) });
+
   // the derived files: the world's own fold, over the store's stakes at S's town sha
   const stakeRows = stakes ?? await stakesFromStore({ query: q }, { townSha: S.town_sha });
   const scratch = join(world, ".git", "printout-stakes.json");
@@ -446,6 +559,8 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     held_path_collision: plan.held, held_path_collision_count: plan.held.length,
     // THE SEAL'S HELD LIST (095): what the settlement decided before its seal not to publish, each with why; never written here
     sealed_held: (typeof S.held === "string" ? JSON.parse(S.held) : S.held) ?? [],
+    // POS-1629: S's ground welcomes as carried (WORLD/ground-welcomes.json): how many lines, and each one left out because S held a record it names
+    ground_welcomes: groundWelcomes,
     // WLD-224: the World's own report of a parcel this printout published taking in an older foreign mark (§ parcelCapturesAfterFold);
     // absent when the World predates the check
     ...(parcelCaptureReport ? { parcel_captures: parcelCaptureReport } : {}),
@@ -453,18 +568,25 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     filed_from: { household: "the register sealed with this settlement", locked_window: "the first seal that carried the version", register_digest: S.register_digest ?? null },
   };
   // DRY writes the files and commits nothing; `quiet` says whether the printout would change anything on main
-  if (dryRun) return { status: "dry", quiet: !git(world, ["status", "--porcelain", "--", MARKS_REL, REGISTRY_REL, ...DERIVED.filter((p) => existsSync(join(world, p)))]).trim(), ...receipt, summary };
+  // (the carrier is in the printout's own paths: a seal's welcomes are part of what it prints, POS-1629)
+  const printedPaths = [MARKS_REL, REGISTRY_REL, groundWelcomes.path, ...DERIVED.filter((p) => existsSync(join(world, p)))];
+  // QUIET IS ABOUT THE MARKS (settlement-auto.sh § THE OUTCOME: `quiet` answers --recurring's question no): the carrier names its own seal,
+  // so it moves with every settlement, and a printout that moves only it is quiet, its commit carrying the seal's welcomes alone
+  const markPaths = printedPaths.filter((p) => p !== groundWelcomes.path);
+  if (dryRun) return { status: "dry", quiet: !git(world, ["status", "--porcelain", "--", ...markPaths]).trim(), ...receipt, summary };
 
-  git(world, ["add", "-A", "--", MARKS_REL, REGISTRY_REL, ...DERIVED.filter((p) => existsSync(join(world, p)))]);
-  const staged = git(world, ["diff", "--cached", "--name-only"]).trim();
+  git(world, ["add", "-A", "--", ...printedPaths]);
+  const stagedPaths = git(world, ["diff", "--cached", "--name-only"]).split("\n").filter(Boolean);
+  const staged = stagedPaths.length > 0;
+  const marksMoved = stagedPaths.some((p) => p !== groundWelcomes.path);
   // EVERY SETTLEMENT IS PRINTED (POS-1025/a), a quiet one too: a settlement that changed nothing on main
   // is an EMPTY printout commit, so each settlement has its own commit, dated when it printed, for its tag
   // to stand on. A tag on an older commit would date the settlement by that commit (settlements-backfill
   // reads the window and published_at off the tagged commit's date) and stand two numbers on one commit.
   const message = printoutMessage({ settlement: S.sealed_settlement, window, snapshotId: S.id, digest: S.digest, townSha: S.town_sha,
-    written: summary.written, removed: summary.removed, reframed: summary.reframed, from: P, quiet: !staged });
+    written: summary.written, removed: summary.removed, reframed: summary.reframed, from: P, quiet: !marksMoved, carrierOnly: staged && !marksMoved });
   git(world, ["commit", "--quiet", ...(staged ? [] : ["--allow-empty"]), "-F", "-"], { input: message });
-  return { status: staged ? "printed" : "quiet", ...receipt, summary, commit: git(world, ["rev-parse", "HEAD"]).trim() };
+  return { status: marksMoved ? "printed" : "quiet", ...receipt, summary, commit: git(world, ["rev-parse", "HEAD"]).trim() };
 }
 
 /**
@@ -525,11 +647,12 @@ export function registryRowRefusal({ slug, path, household, held = [] }) {
  * with no snapshot, permanently. The retired script's `name_window` amended the sweep's commit; the printout is the commit the tag
  * now blesses, so it says its window itself. PURE.
  */
-export function printoutMessage({ settlement, window, snapshotId, digest, townSha, written, removed, reframed, from, quiet }) {
+export function printoutMessage({ settlement, window, snapshotId, digest, townSha, written, removed, reframed, from, quiet, carrierOnly = false }) {
   return `settlement: S${settlement} printout — ${written} written, ${removed} removed, ${reframed} re-framed`
     + `\n\nThe settlement's printout of its sealed snapshot (POS-1025): window ${window}, snapshot ${snapshotId} ${digest}, town ${townSha ?? "-"}.`
     + `\nMeasured from S${from?.sealed_settlement ?? "?"} (window ${from?.window_id}). Nothing here was decided after the seal.`
-    + (quiet ? "\nThe settlement changed nothing on main: an empty printout, so it is printed and tagged like every other." : "")
+    + (quiet && carrierOnly ? "\nThe settlement changed no mark on main: its printout carries only its seal's ground welcomes (WORLD/ground-welcomes.json, POS-1629), so it is printed and tagged like every other."
+      : quiet ? "\nThe settlement changed nothing on main: an empty printout, so it is printed and tagged like every other." : "")
     + `\n\nWindow: ${window}`;
 }
 
@@ -583,7 +706,7 @@ async function main() {
   const world = argOf("--world");
   const commit = argOf("--commit");
   const dryRun = process.argv.includes("--dry-run");
-  const usage = "usage: settlement-printout.mjs print --world <clone> --window <W> [--since-window <W0>] [--dry-run] | tag --world <clone> --window <W> --commit <sha> [--dry-run] | record --window <W> --commit <sha>";
+  const usage = "usage: settlement-printout.mjs print --world <clone> --window <W> [--since-window <W0>] [--town-repo <town clone>] [--dry-run] | tag --world <clone> --window <W> --commit <sha> [--dry-run] | record --window <W> --commit <sha>";
   if (!["print", "tag", "record"].includes(mode) || !Number.isInteger(window)
     || (mode !== "record" && (!world || !existsSync(world))) || (mode !== "print" && !/^[0-9a-f]{40}$/.test(commit ?? ""))) {
     console.error(usage); process.exit(2);
@@ -597,7 +720,8 @@ async function main() {
   try {
     if (mode === "print") {
       const since = argOf("--since-window");
-      out = await printSettlement(q, { world, window, sinceWindow: since == null ? null : Number(since), dryRun });
+      const townRepo = argOf("--town-repo") ?? process.env.TOWN_CLONE ?? join(dirname(fileURLToPath(import.meta.url)), "..", "..", "town-clone");
+      out = await printSettlement(q, { world, window, sinceWindow: since == null ? null : Number(since), dryRun, townRepo });
     } else if (mode === "tag") out = await tagSettlement(q, { world, window, commit, dryRun });
     else out = await recordPrintout(q, { window, commit });
   } catch (e) {
