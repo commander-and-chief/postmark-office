@@ -64,8 +64,9 @@
 //     printout names the mark and prints nothing, and the next settlement's delta carries it.
 //   · a settlement older than one already printed: a stale replay never moves canon backwards.
 //   · a seal before 095 (no number), or no last printout to measure from (the cutover names one).
-//   · a sealed ground welcome naming a record the printed tree does not hold, when S's held list does not account
-//     for it (ground-welcomes-unbound), or one that cannot be read off S (ground-welcomes-unread).
+//   · a sealed ground welcome naming a record the printed tree does not hold, when neither S's held list nor this
+//     printout's write-down plan accounts for it (ground-welcomes-unbound), or one that cannot be read off S
+//     (ground-welcomes-unread).
 //
 // It commits on the clone (`settlement: S<n> printout …`, the subject return-past-takes and POS-614 read)
 // and never pushes: the crossing pushes, then `tag`, then `record`.
@@ -370,23 +371,34 @@ export async function sealedWelcomeLines(q, S, { world, townRepo = null }) {
 }
 
 /**
- * THE ABSENCES S ALREADY DECIDED (Bevel, POS-1628): a line is read off S's cleared fold, and a mark S took or returned (a town return, a
- * limit, any entry of its held list, 095) stands there and is not printed. Such a line is left out, named, and nothing is decided about it
- * here: no record comes back and no second decision is made. A line naming a record that is absent for any OTHER reason is `unbound`, which
- * the printout refuses by name (the World's encoder checks only the pairs' shape, so the producer's check is this one). PURE. `printed` is
- * the printed tree's ids; `held` is S's held list, slug → entry. → `{ lines, omitted, unbound }`.
+ * THE ABSENCES ALREADY DECIDED (Bevel, POS-1628: omit them, resurrect nothing, decide nothing again; keep the unexplained as errors). A line
+ * is read off S's cleared fold, and a mark can stand there and not be printed for two reasons already on record, each kept as its own:
+ *
+ *   the seal        S took or returned it (a town return, a limit, any entry of S's held list, 095): `{ id, source: "seal", held }`, the
+ *                   entry's own `held`
+ *   the write-down  THIS printout's write-down plan held it (store-writedown.mjs § planStoreWriteDown's `plan.held`: a filing that is
+ *                   another id's, no filing, a held parent, a town record with no canon to hand off to): `{ id, source: "write-down",
+ *                   held }`, the plan's own `crossing_output`. That is the planner's hold, not S's decision, and it is named as such.
+ *
+ * Such a line is left out and named, and nothing is decided about it here: no record comes back, no hold is widened or overwritten. A line
+ * with any absent id that NEITHER explains (alone, or beside an explained one) is `unbound`, which the printout refuses by name (the
+ * World's encoder checks only the pairs' shape, so the producer's check is this one). PURE. `printed` is the printed tree's ids; `held` is
+ * S's held list, slug → entry; `planHeld` is the write-down plan's holds, id → entry. → `{ lines, omitted, unbound }`.
  */
-export function welcomeLinesForPrint(lines, { printed, held }) {
+export function welcomeLinesForPrint(lines, { printed, held, planHeld = new Map() }) {
   const kept = new Map();
   const omitted = [], unbound = [];
+  const why = (id) => (held.has(id) ? { id, source: "seal", held: held.get(id)?.held ?? null }
+    : planHeld.has(id) ? { id, source: "write-down", held: planHeld.get(id)?.crossing_output ?? null } : null);
   for (const [ground, words] of lines ?? []) {
     for (const [thing, word] of Object.entries(words ?? {})) {
       const absent = [ground, thing].filter((id) => !printed.has(id));
-      if (absent.length && absent.every((id) => held.has(id))) {
-        omitted.push({ ground, thing, word, absent: absent.map((id) => ({ id, held: held.get(id)?.held ?? null })) });
+      const unexplained = absent.filter((id) => !why(id));
+      if (absent.length && !unexplained.length) {
+        omitted.push({ ground, thing, word, absent: absent.map(why) });
         continue;
       }
-      if (absent.length) { unbound.push({ ground, thing, word, absent }); continue; }
+      if (absent.length) { unbound.push({ ground, thing, word, absent, unexplained }); continue; }
       if (!kept.has(ground)) kept.set(ground, {});
       kept.get(ground)[thing] = word;
     }
@@ -418,16 +430,16 @@ export function effectiveWelcomePairs(marks, lines) {
  * WRITES THE PRINTED TREE'S RELATION, before the fold: every printout writes it, `[]` when the tree has no welcome, so a prior settlement's
  * file is never left standing. The records are the PRINTED tree's loader records (the fold's own input and frame), never a fold's published
  * marks, which drop authored fields. → `{ path, pairs, lines, omitted, applies }` for the receipt (`lines`: S's lines carried; `omitted`:
- * each left out because S held a record it names).
+ * each left out because S's held list or this printout's write-down plan held a record it names, with which and why).
  */
-export async function writeSealedGroundWelcomes(world, S, { lines, applies, held }) {
+export async function writeSealedGroundWelcomes(world, S, { lines, applies, held, planHeld = [] }) {
   const gw = await pinnedWelcomeCarrier();
   const marks = gw.loadMarks(join(world, MARKS_REL));
   const printed = new Set(marks.filter((m) => m?.id && !m._error).map((m) => m.id));
-  const kept = welcomeLinesForPrint(lines, { printed, held });
+  const kept = welcomeLinesForPrint(lines, { printed, held, planHeld: new Map((planHeld ?? []).filter((h) => h?.id).map((h) => [h.id, h])) });
   if (kept.unbound.length) {
     const u = kept.unbound[0];
-    throw new PrintoutRefusal("ground-welcomes-unbound", `S${S.sealed_settlement} resolved ${u.thing} on ${u.ground}, and the printed tree holds no ${u.absent.join(" or ")}, which S's held list does not account for${kept.unbound.length > 1 ? ` (and ${kept.unbound.length - 1} more)` : ""}: the welcome cannot be carried and is not dropped, so nothing was printed`);
+    throw new PrintoutRefusal("ground-welcomes-unbound", `S${S.sealed_settlement} resolved ${u.thing} on ${u.ground}, and the printed tree holds no ${u.unexplained.join(" or ")}, which neither S's held list nor this printout's write-down plan accounts for${kept.unbound.length > 1 ? ` (and ${kept.unbound.length - 1} more)` : ""}: the welcome cannot be carried and is not dropped, so nothing was printed`);
   }
   const pairs = gw.encodeGroundWelcomes(effectiveWelcomePairs(marks, kept.lines));
   writeFileSync(join(world, gw.GROUND_WELCOMES_REL), gw.serializeGroundWelcomes(pairs));
@@ -565,7 +577,7 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   if (registryText !== prevText) writeFileSync(join(world, REGISTRY_REL), registryText);
 
   // the printed tree's welcome relation, beside the printed marks and BEFORE the fold that reads them (POS-1629, § writeSealedGroundWelcomes)
-  const groundWelcomes = await writeSealedGroundWelcomes(world, S, { ...(await sealedWelcomeLines(q, S, { world, townRepo })), held: heldEntriesOf(S) });
+  const groundWelcomes = await writeSealedGroundWelcomes(world, S, { ...(await sealedWelcomeLines(q, S, { world, townRepo })), held: heldEntriesOf(S), planHeld: plan.held });
 
   // the derived files: the world's own fold, over the store's stakes at S's town sha. THE FRESH FRAME (Wright, POS-1628, 2026-12-15: "The
   // fresh printout passes its frame explicitly"): this fold runs before the printout's commit exists, so `--printout-frame` (a flag, no
@@ -592,7 +604,7 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     // THE SEAL'S HELD LIST (095): what the settlement decided before its seal not to publish, each with why; never written here
     sealed_held: (typeof S.held === "string" ? JSON.parse(S.held) : S.held) ?? [],
     // POS-1629: the printed tree's welcome relation (WORLD/ground-welcomes.json): how many pairs, how many of S's lines it merged, and each
-    // line left out because S held a record it names
+    // line left out because S's held list or this printout's write-down plan held a record it names (each absent id with its source and cause)
     ground_welcomes: groundWelcomes,
     // WLD-224: the World's own report of a parcel this printout published taking in an older foreign mark (§ parcelCapturesAfterFold);
     // absent when the World predates the check

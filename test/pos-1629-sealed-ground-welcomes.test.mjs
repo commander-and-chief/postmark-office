@@ -135,7 +135,7 @@ test("THE SEAL'S SPOKEN WELCOME REACHES THE FOLD: the real bridge's line makes t
   assert.equal(fresh.tier("bo/shed"), "home", "the settlement held home, and the printed World now agrees");
   assert.equal(tierWithout(world, "bo/shed", []), "market", "the pair removed: the World prints market, as S232 did");
   // THE ABSENCE S DECIDED: the crate's neutral line is left out, named with the seal's own decision, and nothing comes back
-  assert.deepEqual(out, { path: GROUND_WELCOMES_REL, pairs: 1, lines: 1, omitted: [{ ground: "ann/plot", thing: "bo/crate", word: null, absent: [{ id: "bo/crate", held: "town-return" }] }], applies: true });
+  assert.deepEqual(out, { path: GROUND_WELCOMES_REL, pairs: 1, lines: 1, omitted: [{ ground: "ann/plot", thing: "bo/crate", word: null, absent: [{ id: "bo/crate", source: "seal", held: "town-return" }] }], applies: true });
   assert.equal(loadMarks(join(world, "WORLD", "marks")).some((m) => m.id === "bo/crate"), false, "no record is resurrected");
 });
 
@@ -267,6 +267,26 @@ test("AN ABSENCE THE SEAL DID NOT DECIDE IS REFUSED BY NAME: the same crate line
   assert.equal(existsSync(join(world, GROUND_WELCOMES_REL)), false, "nothing written for a line that cannot be bound");
 });
 
+// THE WRITE-DOWN PLAN'S OWN HOLD (Rivet's lead FIX at 278c54d0): this printout's planner held the crate (store-writedown.mjs §
+// planStoreWriteDown's `plan.held`; this entry is invented, in the shape of its POS-1212 hold), and S's held list does not name it
+test("AN ABSENCE THIS PRINTOUT'S WRITE-DOWN PLAN HELD IS EXPLAINED TOO: the crate's line is left out and named with the plan's own cause; the shed's pair still binds", { skip }, async () => {
+  await sealWith();
+  const got = await linesOf(await header());
+  const world = printedTree(PRINTED, { households: HOUSES });
+  const planHeld = [{ id: "bo/crate", by: "bo", slug: "crate", household: "hh:bo", locked_window: 11, path: null, held_by_filing_of: null, declared_parent: "bo/a-gone-shed", crossing_output: "parent-unresolved" }];
+  const out = await writeSealedGroundWelcomes(world, SEAL(), { ...got, held: new Map(), planHeld });
+  assert.deepEqual(out.omitted, [{ ground: "ann/plot", thing: "bo/crate", word: null, absent: [{ id: "bo/crate", source: "write-down", held: "parent-unresolved" }] }],
+    "the planner's hold, named as the planner's, with its own cause: not S's decision");
+  assert.equal(carrierOf(world), '[\n {"thing":"bo/shed","ground":"ann/plot"}\n]\n', "only the thing and the ground");
+  const fresh = foldCli(world);
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.equal(fresh.tier("bo/shed"), "home", "the surviving line's pair still binds");
+  // and without the plan's hold the same line is unexplained, and refuses (the control: the input is what explains it)
+  const bare = printedTree(PRINTED, { households: HOUSES });
+  await assert.rejects(writeSealedGroundWelcomes(bare, SEAL(), { ...got, held: new Map() }),
+    (e) => e instanceof PrintoutRefusal && e.reason === "ground-welcomes-unbound" && /neither S's held list nor this printout's write-down plan/.test(e.detail));
+});
+
 test("A WORD AFTER THE SEAL CANNOT ALTER IT: ann's later neutral on the shed leaves S11's welcome as sealed", { skip }, async () => {
   await sealWith();
   const before = plain((await linesOf(await header())).lines);
@@ -306,17 +326,30 @@ test("A RETRY OF THE SAME SEAL WRITES THE SAME BYTES; ON A MOVED MAIN IT WRITES 
   assert.deepEqual(pairsOf(world), [{ thing: "bo/shed", ground: "ann/plot" }, { thing: "bo/shed", ground: "cy/yard" }]);
 });
 
-test("welcomeLinesForPrint leaves out only what S held, sets aside any other absence as unbound, and leaves present lines untouched", () => {
-  const lines = new Map([["g/plot", { "t/held": null, "t/lost": "welcomed", "t/here": "welcomed" }], ["g/gone", { "t/here": "welcomed" }]]);
+test("welcomeLinesForPrint leaves out only what S or the write-down plan held, each by its own source and cause; any other absence, mixed or alone, is unbound; present lines are untouched", () => {
+  const lines = new Map([
+    ["g/plot", { "t/held": null, "t/lost": "welcomed", "t/here": "welcomed", "t/planned": "welcomed" }],
+    ["g/gone", { "t/here": "welcomed", "t/planned": "welcomed" }],
+    ["g/vanished", { "t/held": "welcomed" }],
+  ]);
   const printed = new Set(["g/plot", "t/here"]);
   const held = new Map([["t/held", { held: "limit" }], ["g/gone", { held: "town-return" }]]);
-  const out = welcomeLinesForPrint(lines, { printed, held });
+  const planHeld = new Map([["t/planned", { id: "t/planned", crossing_output: "path-held-by-another-id" }]]);
+  const out = welcomeLinesForPrint(lines, { printed, held, planHeld });
   assert.deepEqual(plain(out.lines), { "g/plot": { "t/here": "welcomed" } });
   assert.deepEqual(out.omitted, [
-    { ground: "g/plot", thing: "t/held", word: null, absent: [{ id: "t/held", held: "limit" }] },
-    { ground: "g/gone", thing: "t/here", word: "welcomed", absent: [{ id: "g/gone", held: "town-return" }] },
+    { ground: "g/plot", thing: "t/held", word: null, absent: [{ id: "t/held", source: "seal", held: "limit" }] },
+    { ground: "g/plot", thing: "t/planned", word: "welcomed", absent: [{ id: "t/planned", source: "write-down", held: "path-held-by-another-id" }] },
+    { ground: "g/gone", thing: "t/here", word: "welcomed", absent: [{ id: "g/gone", source: "seal", held: "town-return" }] },
+    { ground: "g/gone", thing: "t/planned", word: "welcomed", absent: [{ id: "g/gone", source: "seal", held: "town-return" }, { id: "t/planned", source: "write-down", held: "path-held-by-another-id" }] },
   ]);
-  assert.deepEqual(out.unbound, [{ ground: "g/plot", thing: "t/lost", word: "welcomed", absent: ["t/lost"] }]);
+  assert.deepEqual(out.unbound, [
+    { ground: "g/plot", thing: "t/lost", word: "welcomed", absent: ["t/lost"], unexplained: ["t/lost"] },
+    { ground: "g/vanished", thing: "t/held", word: "welcomed", absent: ["g/vanished", "t/held"], unexplained: ["g/vanished"] },
+  ], "a known absence beside an unknown one is still unbound");
+  // without the plan's holds, its absences are unexplained again: nothing else stands in for that input
+  assert.deepEqual(welcomeLinesForPrint(lines, { printed, held }).unbound.map((u) => `${u.ground} ${u.thing}`),
+    ["g/plot t/lost", "g/plot t/planned", "g/gone t/planned", "g/vanished t/held"]);
 });
 
 test("effectiveWelcomePairs: authored welcomes kept, a line's welcome added, its null removing, opposition kept, and only the tree's own things", () => {

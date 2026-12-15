@@ -284,27 +284,18 @@ test("4 · EVERY SETTLEMENT IS PRINTED: one that changed nothing is an EMPTY pri
   // the cutover's base, left in a unit's environment past the first printout, is refused by name, nothing printed
   await assert.rejects(asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 2, sinceWindow: WIN, dryRun: true })),
     (e) => e.reason === "since-window-after-cutover" && /Remove SETTLEMENT_SINCE_WINDOW/.test(e.detail));
+  const head = git(WORLD, "rev-parse", "HEAD").trim();
   const dry = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 2, dryRun: true }));
   assert.deepEqual([dry.status, dry.quiet], ["dry", true]);
-  // a dry run writes what the real one would, so its fold reads them (POS-1629): here nothing, the relation being main's already
-  assert.equal(git(WORLD, "status", "--porcelain", "--", "WORLD").trim(), "", "and it wrote no mark");
-  // POS-1629, EVERY PRINTOUT WRITES ITS OWN RELATION: main carries a stale one (well formed, naming a pair this tree does not welcome),
-  // so this printout's relation differs from main's while no mark moves
-  const relation = git(WORLD, "show", "HEAD:WORLD/ground-welcomes.json");
-  const records = (await pinnedWorld("marks-fold.mjs")).loadMarks(join(WORLD, "WORLD", "marks")).filter((m) => m?.id && !m._error);
-  const [x, y] = records.map((m) => m.id).filter((id) => !relation.includes(JSON.stringify(id)));
-  writeFileSync(join(WORLD, "WORLD", "ground-welcomes.json"), (await pinnedWorld("ground-welcomes.mjs")).serializeGroundWelcomes([{ thing: x, ground: y }]));
-  git(WORLD, "commit", "-qam", "a stale relation on main");
-  const stale = git(WORLD, "rev-parse", "HEAD").trim();
+  // a dry run writes what the real one would, so its fold reads them (POS-1629): the relation it writes is main's own, byte for byte
+  assert.equal(git(WORLD, "status", "--porcelain", "--", "WORLD").trim(), "", "and it wrote nothing");
   const out = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 2 }));
   assert.equal(out.status, "quiet");
-  assert.equal(git(WORLD, "rev-parse", "HEAD^").trim(), stale, "one commit on main");
+  assert.equal(git(WORLD, "rev-parse", "HEAD^").trim(), head, "one commit on main");
   assert.equal(out.commit, git(WORLD, "rev-parse", "HEAD").trim());
-  // it moves no mark; the one file it carries is the relation, replaced with this tree's. A relation is never a publication, so the
-  // settlement stays `quiet`
-  assert.equal(git(WORLD, "diff", "--name-only", stale, "HEAD").trim(), "WORLD/ground-welcomes.json", "and it moves no mark");
-  assert.equal(git(WORLD, "show", "HEAD:WORLD/ground-welcomes.json"), relation, "this tree's own relation, not the stale one main held");
-  assert.match(git(WORLD, "log", "-1", "--format=%B"), /changed no mark on main: its printout carries only its ground welcomes/);
+  // WHOLLY EMPTY: the relation this printout wrote equals main's, so the commit carries no file at all (`--allow-empty`)
+  assert.equal(git(WORLD, "diff", "--name-only", head, "HEAD").trim(), "", "and it is empty");
+  assert.match(git(WORLD, "log", "-1", "--format=%B"), /changed nothing on main: an empty printout/);
   assert.match(git(WORLD, "log", "-1", "--format=%s").trim(), new RegExp(`^settlement: S${S3.sealed_settlement} printout — 0 written, 0 removed, 0 re-framed$`));
   assert.equal(printoutSettlement(git(WORLD, "log", "-1", "--format=%s").trim()), S3.sealed_settlement, "the World locates it as S3's printout");
   const tag = await asClearing((q) => tagSettlement(q, { world: WORLD, window: WIN + 2, commit: out.commit }));
@@ -416,6 +407,35 @@ test("6 · WLD-230 BEFORE THE SEAL: a colliding predicate is held in the seal's 
   const registry = JSON.parse(readFileSync(join(WORLD, "WORLD/settlement-publications.json"), "utf8")).published;
   assert.ok(BELL in registry && !(CLASH in registry), "the bell joins the registry; the held predicate does not");
   assert.equal(registry[occupant].path, occRow.path, "and the occupant keeps its row");
+});
+
+test("7 · EVERY PRINTOUT WRITES ITS OWN RELATION (POS-1629): over a stale relation on main, a settlement that moves no mark carries only the tree's own relation, and is still quiet, numbered, committed and tagged", { skip, timeout: 240000 }, async () => {
+  // S6 (window WIN+5, test 6) printed but was never recorded: its retry finds it on main and records it, so S6 is the last printed seal
+  const s6 = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 5 }));
+  assert.equal(s6.status, "already-on-main");
+  await asClearing((q) => recordPrintout(q, { window: WIN + 5, commit: s6.commit }));
+  // S7 (window WIN+6, opened by WIN+5's clearing) clears with nothing claimed
+  const r = clear(WIN + 6, { worldRepo: WORLD });
+  assert.equal(r.code, 0, r.out);
+  const [S7] = await read("SELECT sealed_settlement FROM world_snapshots WHERE window_id = $1", [WIN + 6]);
+  // main carries a stale relation (well formed, naming a pair this tree does not welcome), so this printout's differs while no mark moves
+  const relation = git(WORLD, "show", "HEAD:WORLD/ground-welcomes.json");
+  const records = (await pinnedWorld("marks-fold.mjs")).loadMarks(join(WORLD, "WORLD", "marks")).filter((m) => m?.id && !m._error);
+  const [x, y] = records.map((m) => m.id).filter((id) => !relation.includes(JSON.stringify(id)));
+  writeFileSync(join(WORLD, "WORLD", "ground-welcomes.json"), (await pinnedWorld("ground-welcomes.mjs")).serializeGroundWelcomes([{ thing: x, ground: y }]));
+  git(WORLD, "commit", "-qam", "a stale relation on main");
+  const stale = git(WORLD, "rev-parse", "HEAD").trim();
+  const out = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 6 }));
+  assert.equal(out.status, "quiet", JSON.stringify(out).slice(0, 600));
+  assert.equal(git(WORLD, "rev-parse", "HEAD^").trim(), stale, "one commit on main");
+  assert.equal(out.commit, git(WORLD, "rev-parse", "HEAD").trim());
+  // it moves no mark; the one file it carries is the relation, replaced with this tree's. A relation is never a publication
+  assert.equal(git(WORLD, "diff", "--name-only", stale, "HEAD").trim(), "WORLD/ground-welcomes.json", "and it moves no mark");
+  assert.equal(git(WORLD, "show", "HEAD:WORLD/ground-welcomes.json"), relation, "this tree's own relation, not the stale one main held");
+  assert.match(git(WORLD, "log", "-1", "--format=%B"), /changed no mark on main: its printout carries only its ground welcomes/);
+  assert.match(git(WORLD, "log", "-1", "--format=%s").trim(), new RegExp(`^settlement: S${S7.sealed_settlement} printout — 0 written, 0 removed, 0 re-framed$`));
+  const tag = await asClearing((q) => tagSettlement(q, { world: WORLD, window: WIN + 6, commit: out.commit }));
+  assert.equal(tag.status, "tagged");
 });
 
 test("deltaOf is the sealed difference and nothing else (PURE)", () => {
