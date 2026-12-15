@@ -568,6 +568,7 @@ function parcelRect(mk, dials) {
 import { deriveOutsiders, outsidersJson, outsidersMarkdown } from "./region-outsiders.mjs";
 import { carve } from "./determination.mjs";
 import { resolveConsent, consentMap, CONSENT_FIELD } from "./consent.mjs";
+import { overlayGroundWelcomes, loadGroundWelcomes, GROUND_WELCOMES_REL } from "./ground-welcomes.mjs"; // POS-1628: the settlement's ground welcomes, read by the fold
 
 // placementParent(claim, marks) — the geometry-decides-the-parent primitive the
 // world-write path (world_leave_mark) calls to DECIDE the directory a new mark
@@ -1135,7 +1136,27 @@ export function householdKeyGrain(households) {
   return "mixed";
 }
 
-export function fold({ marks, terrain, stakes, prev = null, tick = 0, dials = DIALS, households = null, houseFacts = null, fanup = "legacy", townWords = null, townLaws = null }) {
+/**
+ * THE FOLD, with the settlement's ground welcomes when it has them (POS-1628). `welcomes` is the carrier document
+ * (tools/ground-welcomes.mjs: WORLD/ground-welcomes.json, the welcomes the sealed settlement resolved); absent, the fold is exactly
+ * what it was. Present, its bound lines sit beside each named ground's consent map for this fold only (§ overlayGroundWelcomes), so the
+ * standing walk, consent and fan-up all read the ground as the settlement did, and nothing is written into any record. The lines that
+ * bound and the ones that did not ride the state as `groundWelcomes`, a non-enumerable receipt: world-state.json's bytes do not change.
+ */
+export function fold(args) {
+  const welcomes = args?.welcomes ?? null;
+  if (!welcomes) return foldInner(args);
+  const view = overlayGroundWelcomes(args.marks, welcomes, { households: args.households ?? null });
+  try {
+    const state = foldInner(args);
+    Object.defineProperty(state, "groundWelcomes", { value: { seal: welcomes.seal, applied: view.applied, unbound: view.unbound }, enumerable: false });
+    return state;
+  } finally {
+    view.lift();
+  }
+}
+
+function foldInner({ marks, terrain, stakes, prev = null, tick = 0, dials = DIALS, households = null, houseFacts = null, fanup = "legacy", townWords = null, townLaws = null }) {
   const errors = [];
   const terrainIds = new Set((terrain?.features ?? []).map(f => "terrain:" + f.id));
   const byId = new Map();
@@ -2000,19 +2021,30 @@ if (isMain || basename(process.argv[1] ?? "") === "marks-fold.mjs") {
   );
   if (staleRegistry) { console.error(`REFUSING TO FOLD — ${staleRegistry}`); process.exit(1); }
   const households = registryFile?.households ?? null;
+  // THE SETTLEMENT'S GROUND WELCOMES (POS-1628): WORLD/ground-welcomes.json, which the printout writes beside the marks before this
+  // fold. Absent: none, every fold as before. Present and malformed: the fold refuses, rather than print a World without them.
+  const welcomesPath = opt("--welcomes", join(MARKS_DIR, "..", "ground-welcomes.json"));
+  let welcomes = null;
+  try { welcomes = loadGroundWelcomes(welcomesPath); }
+  catch (e) { console.error(`REFUSING TO FOLD — ${e.message}`); process.exit(1); }
   // fanup: legacy is the published default through the SHADOW CYCLE (step-1
   // promotion, 2026-08-18); pass --fanup flow to publish the conserved flow.
   // The flip to flow-as-default is the founder's word after the shadow diffs
   // read clean in the settlement journal.
   const FANUP = opt("--fanup", "legacy");
-  const state = fold({ marks, terrain, stakes, prev, tick: TICK, households, fanup: FANUP });
+  const state = fold({ marks, terrain, stakes, prev, tick: TICK, households, fanup: FANUP, welcomes });
+  if (state.groundWelcomes) {
+    const { seal, applied, unbound } = state.groundWelcomes;
+    console.error(`[ground-welcomes] ${GROUND_WELCOMES_REL} (${seal.settlement}): ${applied.length} line(s) bound, ${unbound.length} not`
+      + unbound.slice(0, 5).map(({ line, why }) => `\n    ${line.thing} on ${line.ground}: ${why}`).join("") + (unbound.length > 5 ? `\n    … and ${unbound.length - 5} more` : ""));
+  }
   // THE SHADOW: while legacy publishes, the flow fold runs beside it and says
   // its redistribution OUT LOUD — the settlement journal is the reader. Loud,
   // bounded, zero canon writes. (R9 conservation + R11 skip; gold plan
   // postmark-world-view-system.)
   if (FANUP === "legacy") {
     try {
-      const shadow = fold({ marks, terrain, stakes, prev, tick: TICK, households, fanup: "flow" });
+      const shadow = fold({ marks, terrain, stakes, prev, tick: TICK, households, fanup: "flow", welcomes });
       const wL = new Map(state.marks.map((m) => [m.id, m.weight ?? 0]));
       const movers = shadow.marks
         .map((m) => ({ id: m.id, legacy: wL.get(m.id) ?? 0, flow: +(m.weight ?? 0).toFixed(2) }))
@@ -2115,8 +2147,9 @@ To read the fold without writing it at all: --no-write --json`);
 // household is not publishing, and including rows that are simply 115 crossings
 // stale — quarantines the household. Under this function only the CANDIDATES are
 // judged. A household whose stale tree carries residue now settles; a household
-// whose PUBLISHED delta is genuinely bad still refuses, by name. Both halves are
-// pinned in tools/settlement-delta.test.mjs.
+// whose PUBLISHED delta is genuinely bad still refuses, by name. Both halves were
+// pinned through the retired sweep, in _archived/tools/settlement-delta.test.mjs
+// (WLD-234).
 //
 // ── THE FOLDED VIEW IS THE POINT ────────────────────────────────────────────
 //
