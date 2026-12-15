@@ -23,13 +23,14 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedRowsOf, seedPublications } from "../world2/tools/publications-seed.mjs";
-import { printSettlement, tagSettlement, recordPrintout, digestOfTagMessage, deltaOf, printedDelta } from "../world2/tools/settlement-printout.mjs";
+import { printSettlement, tagSettlement, recordPrintout, digestOfTagMessage, deltaOf, printedDelta, printoutMessage, effectiveWelcomePairs } from "../world2/tools/settlement-printout.mjs";
 import { renderRecord } from "../world2/tools/mark-render.mjs";
 import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs";
+import { WORLD_PIN_ROOT } from "../src/world-tool.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const JOB = join(ROOT, "world2", "tools", "clearing-job.mjs");
@@ -46,6 +47,9 @@ const scratch = mkdtempSync(join(tmpdir(), "settlement-printout-"));
 after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
 const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", maxBuffer: 1 << 28 });
+const pinnedWorld = (name) => import(pathToFileURL(join(WORLD_PIN_ROOT, "tools", name)).href);
+// the World's own locator of P (Wright, POS-1628): the printout subject, matched whole, from the closure the office pinned
+const { PRINTOUT_SUBJECT, printoutSettlement } = await pinnedWorld("ground-welcomes.mjs");
 // a FULL working tree of the pinned world (its objects are whole; only its checkout is sparse)
 const WORLD = join(scratch, "world");
 let ENGINE_SHA = null;   // main after the pinned engine is laid over it: what the first printout measures its own changes from
@@ -54,8 +58,8 @@ if (!skip) {
   git(WORLD, "checkout", "-q", "-B", "main", LAW_SHA);
   git(WORLD, "config", "user.name", "the settlement sweep (box)");
   git(WORLD, "config", "user.email", "postmark-settlement@users.noreply.github.com");
-  // THE WORLD'S ENGINE IS THE ONE THE OFFICE PINNED (POS-1078; POS-1629): the office's pins stand at World b7e2ab4f, whose fold reads
-  // the ground welcomes the printout writes. The pinned closure is laid over this World's tools/ and committed, so the printout's own
+  // THE WORLD'S ENGINE IS THE ONE THE OFFICE PINNED (POS-1078; POS-1629): the office's pins stand at World 90775005, whose fold reads
+  // the welcome relation the printout writes, bound to the fresh frame it is told (--printout-frame). The pinned closure is laid over this World's tools/ and committed, so the printout's own
   // fold child is that engine (and the at-head rule finds it byte-equal to the pins after each printout commit); the World's data
   // stays the pinned clone's. pinFixtureWorld names it as reviewed, as a real pin PR would.
   const PIN_TOOLS = join(ROOT, "src", "world-pins", "tools");
@@ -161,7 +165,7 @@ test("1 · PRINT, DELAYED PAST A HOUSEHOLD CHANGE: the sealed delta and nothing 
     await c.query("UPDATE marks SET household = 'hh:otter' WHERE slug = $1", [NEW]);
   });
   // POS-1629, BEFORE THE FOLD AND OVER A STALE ONE: main carries an earlier carrier that cannot be read. The World's fold never reads a
-  // malformed carrier as empty (it refuses), so this printout folds only if it wrote its own seal's carrier first, over this one.
+  // malformed carrier as empty (it refuses), so this printout folds only if it wrote its own relation first, over this one.
   writeFileSync(join(WORLD, "WORLD", "ground-welcomes.json"), `${JSON.stringify({ format: "postmark-ground-welcomes", version: 1, seal: { settlement: "S0" }, lines: "a stale carrier no fold can read" })}\n`);
   git(WORLD, "add", "WORLD/ground-welcomes.json");
   git(WORLD, "commit", "-qm", "an earlier settlement's carrier, unreadable");
@@ -202,13 +206,16 @@ export function parcelCaptures({ state, publishedIds, priorParentOf }) {
     || ["WORLD/world-state.json", "WORLD/INDEX.md", "WORLD/region-outsiders.json", "WORLD/region-outsiders.md", "WORLD/containment.json"].includes(p)
     || p === "WORLD/ground-welcomes.json"),
     `the delta and the derived files only, no field-order rewrites: ${touched.join(", ")}`);
-  // POS-1629: the seal's ground welcomes are part of its printout commit, under its own seal; this one records none, so none is carried
+  // POS-1629: the printed tree's welcome relation is part of its printout commit: the thing and the ground, nothing else. This seal
+  // resolves no line, so the relation is the printed records' own authored welcomes, complete (never an overlay, never left out)
   const carried = JSON.parse(git(WORLD, "show", "HEAD:WORLD/ground-welcomes.json"));
-  assert.equal(carried.seal.settlement, `S${S2.sealed_settlement}`, "the carrier names the seal it prints");
-  assert.equal(carried.seal.digest, S2.digest);
-  assert.equal(typeof carried.seal.snapshot, "string", "and its snapshot");
-  assert.deepEqual(carried.lines, [], "a seal with no welcomes carries an explicit empty list, never none");
-  assert.deepEqual(out.ground_welcomes, { path: "WORLD/ground-welcomes.json", lines: 0, omitted: [], applies: out.ground_welcomes.applies }, "and the report says so");
+  assert.ok(Array.isArray(carried) && carried.every((p) => Object.keys(p).sort().join() === "ground,thing"), "only the thing and the ground (Darko, POS-1629/b)");
+  const printedRecords = (await pinnedWorld("marks-fold.mjs")).loadMarks(join(WORLD, "WORLD", "marks"));
+  const authored = (await pinnedWorld("ground-welcomes.mjs")).encodeGroundWelcomes(effectiveWelcomePairs(printedRecords, new Map()));
+  assert.deepEqual(carried, authored.map((p) => ({ ...p })), "the printed records' complete effective relation");
+  assert.deepEqual(out.ground_welcomes, { path: "WORLD/ground-welcomes.json", pairs: carried.length, lines: 0, omitted: [], applies: out.ground_welcomes.applies }, "and the report says so");
+  // THE FRESH FRAME: the fold was told this working tree is its frame (the spawn's --printout-frame), so the stale carrier was never read
+  assert.match(git(WORLD, "log", "-1", "--format=%s").trim(), PRINTOUT_SUBJECT, "and its subject is the one the World locates P by");
 
   const [row] = await read("SELECT slug, kind, owner, body, geometry, data FROM marks WHERE slug = $1", [NEW]);
   assert.equal(readFileSync(join(WORLD, newPath), "utf8"), renderRecord(row), "the bytes are the one serializer's, from the sealed row");
@@ -274,25 +281,32 @@ test("4 · EVERY SETTLEMENT IS PRINTED: one that changed nothing is an EMPTY pri
   assert.equal(r.code, 0, r.out);
   const [S3] = await read("SELECT sealed_settlement FROM world_snapshots WHERE window_id = $1", [WIN + 2]);
   assert.equal(S3.sealed_settlement, S2.sealed_settlement + 1, "every seal is numbered, a quiet one too");
-  const head = git(WORLD, "rev-parse", "HEAD").trim();
   // the cutover's base, left in a unit's environment past the first printout, is refused by name, nothing printed
   await assert.rejects(asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 2, sinceWindow: WIN, dryRun: true })),
     (e) => e.reason === "since-window-after-cutover" && /Remove SETTLEMENT_SINCE_WINDOW/.test(e.detail));
   const dry = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 2, dryRun: true }));
   assert.deepEqual([dry.status, dry.quiet], ["dry", true]);
-  // a dry run writes what the real one would, so its fold reads them (POS-1629): here, no mark, only its seal's ground welcomes
-  assert.equal(git(WORLD, "status", "--porcelain", "--", "WORLD").trim(), "M WORLD/ground-welcomes.json", "and it wrote no mark");
-  git(WORLD, "checkout", "--", "WORLD/ground-welcomes.json");   // the caller discards a dry run's tree (settlement-auto.sh: a scratch clone)
+  // a dry run writes what the real one would, so its fold reads them (POS-1629): here nothing, the relation being main's already
+  assert.equal(git(WORLD, "status", "--porcelain", "--", "WORLD").trim(), "", "and it wrote no mark");
+  // POS-1629, EVERY PRINTOUT WRITES ITS OWN RELATION: main carries a stale one (well formed, naming a pair this tree does not welcome),
+  // so this printout's relation differs from main's while no mark moves
+  const relation = git(WORLD, "show", "HEAD:WORLD/ground-welcomes.json");
+  const records = (await pinnedWorld("marks-fold.mjs")).loadMarks(join(WORLD, "WORLD", "marks")).filter((m) => m?.id && !m._error);
+  const [x, y] = records.map((m) => m.id).filter((id) => !relation.includes(JSON.stringify(id)));
+  writeFileSync(join(WORLD, "WORLD", "ground-welcomes.json"), (await pinnedWorld("ground-welcomes.mjs")).serializeGroundWelcomes([{ thing: x, ground: y }]));
+  git(WORLD, "commit", "-qam", "a stale relation on main");
+  const stale = git(WORLD, "rev-parse", "HEAD").trim();
   const out = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 2 }));
   assert.equal(out.status, "quiet");
-  assert.equal(git(WORLD, "rev-parse", "HEAD^").trim(), head, "one commit on main");
+  assert.equal(git(WORLD, "rev-parse", "HEAD^").trim(), stale, "one commit on main");
   assert.equal(out.commit, git(WORLD, "rev-parse", "HEAD").trim());
-  // POS-1629: it moves no mark; the one file it carries is its own seal's ground welcomes, which name the seal and so move with every
-  // settlement. A carrier is never a publication, so the settlement stays `quiet`.
-  assert.equal(git(WORLD, "diff", "--name-only", head, "HEAD").trim(), "WORLD/ground-welcomes.json", "and it moves no mark");
-  assert.equal(JSON.parse(git(WORLD, "show", "HEAD:WORLD/ground-welcomes.json")).seal.settlement, `S${S3.sealed_settlement}`, "its own seal's carrier, not the last printout's");
-  assert.match(git(WORLD, "log", "-1", "--format=%B"), /changed no mark on main: its printout carries only its seal's ground welcomes/);
+  // it moves no mark; the one file it carries is the relation, replaced with this tree's. A relation is never a publication, so the
+  // settlement stays `quiet`
+  assert.equal(git(WORLD, "diff", "--name-only", stale, "HEAD").trim(), "WORLD/ground-welcomes.json", "and it moves no mark");
+  assert.equal(git(WORLD, "show", "HEAD:WORLD/ground-welcomes.json"), relation, "this tree's own relation, not the stale one main held");
+  assert.match(git(WORLD, "log", "-1", "--format=%B"), /changed no mark on main: its printout carries only its ground welcomes/);
   assert.match(git(WORLD, "log", "-1", "--format=%s").trim(), new RegExp(`^settlement: S${S3.sealed_settlement} printout — 0 written, 0 removed, 0 re-framed$`));
+  assert.equal(printoutSettlement(git(WORLD, "log", "-1", "--format=%s").trim()), S3.sealed_settlement, "the World locates it as S3's printout");
   const tag = await asClearing((q) => tagSettlement(q, { world: WORLD, window: WIN + 2, commit: out.commit }));
   assert.equal(tag.status, "tagged", "its own tag on its own commit, never a second number on another settlement's");
 });
@@ -418,4 +432,22 @@ test("printedDelta: a mark the seal HOLDS is never written; one its base held an
     "held in P (so never printed) and released in S: printed now, though its version did not change");
   assert.deepEqual(printedDelta(P, S, { pHeld: new Set(["e"]), sHeld: new Set(["e"]) }), { changed: ["b", "d"], removed: ["c"] }, "still held: still not");
   assert.deepEqual(printedDelta(P, S, { pHeld: new Set(["c"]) }), { changed: ["b", "d"], removed: ["c"] }, "a held mark that leaves the World is still a removal");
+});
+
+// THE SUBJECT IS A SHARED SHAPE (Wright, POS-1628, 2026-12-15): every committed read of the welcome relation locates P, the latest
+// printout, by printoutMessage's first line, matched whole. The World pins it on its side (ground-welcomes.test.mjs § PRINTOUT_SUBJECT);
+// this pins the office's, exactly, so a change to either turns one of them red.
+test("printoutMessage's first line is exactly `settlement: S<n> printout — <written> written, <removed> removed, <reframed> re-framed`, and the World's pinned locator reads it (PURE)", () => {
+  const base = { window: 7, snapshotId: "9", digest: "d".repeat(64), townSha: "t".repeat(40), from: { sealed_settlement: 6, window_id: 6 } };
+  const printed = printoutMessage({ ...base, settlement: 233, written: 4, removed: 2, reframed: 1, quiet: false });
+  const [first] = printed.split("\n");
+  assert.equal(first, "settlement: S233 printout — 4 written, 2 removed, 1 re-framed", "the em dash, the order and the words, exactly");
+  assert.match(first, PRINTOUT_SUBJECT);
+  assert.equal(printoutSettlement(first), 233);
+  for (const quiet of [{ quiet: true }, { quiet: true, carrierOnly: true }]) {
+    const [line] = printoutMessage({ ...base, settlement: 234, written: 0, removed: 0, reframed: 0, ...quiet }).split("\n");
+    assert.equal(line, "settlement: S234 printout — 0 written, 0 removed, 0 re-framed", "a quiet printout has the same subject with noughts");
+    assert.equal(printoutSettlement(line), 234);
+  }
+  assert.equal(printed.split("\n")[1], "", "the subject stands alone on its line, the body after a blank one");
 });

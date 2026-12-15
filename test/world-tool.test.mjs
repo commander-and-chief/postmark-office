@@ -416,25 +416,26 @@ test("a stop's sentence carries no path on the box (the World folder is logged b
   }
 });
 
-// ── THE PINS THIS OFFICE BUILD BUNDLES (b7e2ab4f, World #517's ground welcomes, POS-1629) AND DEV'S TWO WORLDS ────────────
+// ── THE PINS THIS OFFICE BUILD BUNDLES (90775005, World #517's two-field relation and fresh frame, POS-1629) AND DEV'S TWO WORLDS ──
 
-// pin: the World commit this build's src/world-pins/ was written from (not yet a live production pin when it was set);
-// seed: an ancestor, which runs its own code; main: World #517's final head, after the pin with the closure byte-equal (--covers)
-const SHIPPED = { pin: "b7e2ab4fff2b48b94807a1cdca9e31eae94b3d44", seed: "90a869e12bb403bc897b3d46066fd364693b4bdf", main: "4eea2a9a9a5d699c497169183e285f22c1b316e8" };
+// pin: the World commit this build's src/world-pins/ was written from (the tested adaptation pin, not yet a live production pin when it
+// was set); seed: an ancestor, which runs its own code; main: World #517's head when it was set (cba3d21f, a workflow header after the
+// pin), the closure byte-equal (--covers)
+const SHIPPED = { pin: "90775005f2fbd4f21852812a31a5e93d46c35a83", seed: "90a869e12bb403bc897b3d46066fd364693b4bdf", main: "cba3d21f5a862a195772a268829893bfeb09d160" };
 const cloneHas = (sha) => { try { execFileSync("git", ["-C", join(ROOT, "world-clone"), "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" }); return true; } catch { return false; } };
 
-test("the pins this build bundles name World b7e2ab4f", () => {
+test("the pins this build bundles name World 90775005", () => {
   assert.equal(readPins(WORLD_PIN_ROOT).world_commit, SHIPPED.pin);
 });
 
-test("DEV, both Worlds green under one pin at b7e2ab4f: its seed tree (90a869e1, an ancestor) runs its own code, and the pinned commit too", (t) => {
+test("DEV, both Worlds green under one pin at 90775005: its seed tree (90a869e1, an ancestor) runs its own code, and the pinned commit too", (t) => {
   const clone = join(ROOT, "world-clone");
   if (!cloneHas(SHIPPED.pin)) return t.skip(`the World clone does not hold ${SHIPPED.pin.slice(0, 12)} (CI fetches only test/clone-pins.json's commit)`);
   for (const sha of [SHIPPED.seed, SHIPPED.pin]) {
     const dir = materializeAtRef(clone, sha, "tools");
     for (const m of WORLD_MODULES) assert.equal(worldToolAt(dir, sha, m, { gitRepo: clone, root: WORLD_PIN_ROOT }), join(dir, "tools", m), `${m} at ${sha.slice(0, 8)} runs its own code`);
   }
-  // and World #517's final head (4eea2a9a, after the pin, the closure unchanged) runs the pinned copy
+  // and World #517's head (cba3d21f, after the pin, the closure unchanged) runs the pinned copy
   if (cloneHas(SHIPPED.main)) {
     const dir = materializeAtRef(clone, SHIPPED.main, "tools");
     for (const m of WORLD_MODULES) assert.equal(worldToolAt(dir, SHIPPED.main, m, { gitRepo: clone, root: WORLD_PIN_ROOT }), join(WORLD_PIN_ROOT, "tools", m));

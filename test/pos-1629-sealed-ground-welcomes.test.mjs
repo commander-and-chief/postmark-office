@@ -1,25 +1,29 @@
-// pos-1629-sealed-ground-welcomes.test.mjs — the ground welcomes a settlement sealed reach the World's fold (POS-1629; World POS-1628).
+// pos-1629-sealed-ground-welcomes.test.mjs — the printed tree's welcome relation reaches the World's fold (POS-1629; World POS-1628).
 //
 // S232 printed market where the settlement held home: the office folds a ground holder's spoken welcome and rule 3's seed onto its own
-// fold's input (POS-1316), and the printed World's fold never had them. The printout now writes WORLD/ground-welcomes.json, the World's
-// carrier, from the office's own lines, before the World's fold (world2/tools/settlement-printout.mjs § writeSealedGroundWelcomes).
+// fold's input (POS-1316), and the printed World's fold never had them. The printout now writes WORLD/ground-welcomes.json before the
+// World's fold (world2/tools/settlement-printout.mjs § writeSealedGroundWelcomes): ONLY THE THING AND THE GROUND (Darko, POS-1629/b), the
+// COMPLETE EFFECTIVE RELATION of the printed tree after the office's own merge (the contract agreed on POS-1629), and the fold binds it to
+// that working tree as its frame (`marks-fold.mjs --printout-frame`, World 90775005).
 //
 // What runs here is real: the seal-time bridge (§ sealedWelcomeLines: world-settlement.mjs § wordsAtSeal over a real store, the cleared
-// fold of the seal's sources, ground-welcome.mjs § groundWelcomes → § consentLines), the World's encoder and tree loader from the
-// office's pinned closure (src/world-pins/, POS-1078 /c), and the World's fold reading the carrier back. The worlds and words are
-// invented (test/helpers/settlement-seed.mjs: ann's plot, bo's shed on it); nothing is a resident's.
+// fold of the seal's sources, ground-welcome.mjs § groundWelcomes → § consentLines), the merge (§ withWelcomes) onto the printed tree's
+// loader records, the World's encoder and loader from the office's pinned closure (src/world-pins/, POS-1078 /c), and the World's fold
+// CLI from that same closure, run in the printed tree as the printout runs it. The worlds and words are invented
+// (test/helpers/settlement-seed.mjs: ann's plot, bo's shed on it); the two fixtures are the World's own, unchanged.
 //
 //   node --test test/pos-1629-sealed-ground-welcomes.test.mjs
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { settlementRig, MARKS, WORLD, LAW_SHA } from "./helpers/settlement-seed.mjs";
-import { sealedWelcomeLines, writeSealedGroundWelcomes, welcomeLinesForPrint, PrintoutRefusal } from "../world2/tools/settlement-printout.mjs";
+import { sealedWelcomeLines, writeSealedGroundWelcomes, welcomeLinesForPrint, effectiveWelcomePairs, PrintoutRefusal } from "../world2/tools/settlement-printout.mjs";
 import { resetSettlementCaches } from "../src/world-settlement.mjs";
 import { WORLD_PIN_ROOT } from "../src/world-tool.mjs";
 
@@ -30,8 +34,13 @@ const { owner, asOffice, seed, speak } = settlementRig(store);
 const ownerQ = (sql, args) => owner((c) => c.query(sql, args));
 
 const pinned = async (name) => import(pathToFileURL(join(WORLD_PIN_ROOT, "tools", name)).href);
-const { fold, loadMarks } = await pinned("marks-fold.mjs");
+const { loadMarks } = await pinned("marks-fold.mjs");
 const { loadGroundWelcomes, GROUND_WELCOMES_REL } = await pinned("ground-welcomes.mjs");
+
+// THE WORLD'S RETURNED FIXTURES (World 90775005's encoder made them: ground-welcomes.fixture.json and ground-welcomes.empty.fixture.json,
+// handed to POS-1629 at /var/tmp/rivet-POS-1629-w53/), byte for byte
+const FIXTURE = '[\n {"thing":"bird/a-loaf","ground":"neth/the-yard"},\n {"thing":"wren/a-bench","ground":"neth/the-yard"},\n {"thing":"sol/the-bottle","ground":"sol/the-tray"}\n]\n';
+const EMPTY_FIXTURE = "[]\n";
 
 // A crate of bo's on ann's plot, with no stamp behind it: the zero-escrow thing a seal can take (Bevel, POS-1628)
 const CRATE = { slug: "bo/crate", kind: "sited", owner: "bo", body: "A crate.", geometry: { at: { x: 12, y: 12 }, extent: { w: 2, h: 2 } }, parent: null, data: { date: "2026-10-01T00:00:02Z", tier: "market" } };
@@ -44,8 +53,9 @@ const header = (id = 2) => asOffice(async (p) => (await p.query("SELECT * FROM w
 const linesOf = async (S) => { resetSettlementCaches(); return asOffice((p) => sealedWelcomeLines((sql, args) => p.query(sql, args), S, { world: WORLD })); };
 const plain = (lines) => Object.fromEntries([...lines].map(([g, w]) => [g, { ...w }]));
 
-// THE PRINTED TREE: the marks the printout wrote, as the World's tree loader reads them (records, not a fold's published marks)
-const rec = (m) => [m.slug, `---\nkind: ${m.kind}\nby: ${m.owner}\n${m.data.owned_by ? `owned_by: ${m.data.owned_by}\n` : ""}date: ${m.data.date}\nat: { x: ${m.geometry.at.x}, y: ${m.geometry.at.y} }\nextent: { w: ${m.geometry.extent.w}, h: ${m.geometry.extent.h} }\n---\n\n${m.body}\n`];
+// THE PRINTED TREE: the marks the printout wrote, as the World's tree loader reads them (records, not a fold's published marks); a mark's
+// authored `consent` map is a frontmatter field, as on the World
+const rec = (m) => [m.slug, `---\nkind: ${m.kind}\nby: ${m.owner}\n${m.data.owned_by ? `owned_by: ${m.data.owned_by}\n` : ""}date: ${m.data.date}\nat: { x: ${m.geometry.at.x}, y: ${m.geometry.at.y} }\nextent: { w: ${m.geometry.extent.w}, h: ${m.geometry.extent.h} }\n${m.consent ? `consent: ${JSON.stringify(m.consent)}\n` : ""}---\n\n${m.body}\n`];
 function printedTree(marks, { households = {} } = {}) {
   const world = tempDir("pos1629-world-");
   for (const [slug, text] of marks.map(rec)) {
@@ -57,10 +67,28 @@ function printedTree(marks, { households = {} } = {}) {
   return world;
 }
 const SEAL = (n = 11) => ({ sealed_settlement: n, id: String(n - 9), digest: `sha256:${"a".repeat(64)}` });
-const tierIn = (world, id, { carrier = true } = {}) => {
-  const welcomes = carrier ? loadGroundWelcomes(join(world, GROUND_WELCOMES_REL)) : null;
-  const state = fold({ marks: loadMarks(join(world, "WORLD", "marks")), terrain: [], stakes: [], households: JSON.parse(readFileSync(join(world, "WORLD", "households.json"), "utf8")).households, welcomes });
-  return { tier: state.marks.find((m) => m.id === id)?.tier, receipt: state.groundWelcomes ?? null };
+const carrierOf = (world) => readFileSync(join(world, GROUND_WELCOMES_REL), "utf8");
+const pairsOf = (world) => loadGroundWelcomes(join(world, GROUND_WELCOMES_REL)).map((p) => ({ ...p }));
+
+// THE WORLD'S FOLD, AS THE PRINTOUT RUNS IT: the pinned CLI in the printed tree (a git work tree), `--stakes` and `--printout-frame`
+// (§ printSettlement's spawn). → `{ status, stderr, tier(id) }`.
+function foldCli(world) {
+  if (!existsSync(join(world, "tools"))) {
+    cpSync(join(WORLD_PIN_ROOT, "tools"), join(world, "tools"), { recursive: true });
+    execFileSync("git", ["init", "-q", world], { stdio: "ignore" });
+    writeFileSync(join(world, ".git", "printout-stakes.json"), "[]\n");
+  }
+  rmSync(join(world, "WORLD", "world-state.json"), { force: true });
+  const r = spawnSync(process.execPath, [join(world, "tools", "marks-fold.mjs"), "--stakes", join(world, ".git", "printout-stakes.json"), "--printout-frame"],
+    { cwd: world, encoding: "utf8", maxBuffer: 1 << 26 });
+  const state = r.status === 0 ? JSON.parse(readFileSync(join(world, "WORLD", "world-state.json"), "utf8")) : null;
+  return { status: r.status, stderr: r.stderr, tier: (id) => state?.marks.find((m) => m.id === id)?.tier };
+}
+/** The fold's tier for `id` with `pairs` in the carrier's place (an effective pair removed): the falsifier, run in place and undone. */
+const tierWithout = (world, id, pairs) => {
+  const was = carrierOf(world);
+  writeFileSync(join(world, GROUND_WELCOMES_REL), `${JSON.stringify(pairs)}\n`);
+  try { return foldCli(world).tier(id); } finally { writeFileSync(join(world, GROUND_WELCOMES_REL), was); }
 };
 
 // ann welcomes bo's shed on her plot, and says neutral on bo's crate there, both before S11's seal; S11 holds the crate (taken)
@@ -68,30 +96,61 @@ const SEALED_WORDS = [{ actor: "ann", on: "bo/shed", stance: "welcomed" }, { act
 const sealWith = (o = {}) => seed({ sealWords: SEALED_WORDS, s11Marks: S11_MARKS, s11Stances: WELCOMES_ON, before: roster, ...o });
 const PRINTED = [MARKS.plot, MARKS.bench, MARKS.yard, MARKS.shed];             // S11's printed tree: the crate it took is not in it
 const CRATE_TAKEN = new Map([["bo/crate", { slug: "bo/crate", held: "town-return", mark: "bo/crate" }]]);
+const withConsent = (m, consent) => ({ ...m, consent });
 
-test("THE SEAL'S WELCOME REACHES THE WORLD'S FOLD: the real bridge's line, carried and bound, makes bo's shed home on ann's plot; with no carrier it is market", { skip }, async () => {
+test("THE WORLD'S FIXTURES, FROM THE REAL WRITER: an authored welcome, a spoken line and a seed line make the positive fixture's bytes; no welcome makes the empty one's", async () => {
+  const at = (x, y, w = 4) => ({ at: { x, y }, extent: { w, h: w } });
+  const m = (slug, kind, owner, g, data = {}) => ({ slug, kind, owner, body: slug, geometry: g, parent: null, data: { date: "2026-09-01T00:00:00Z", ...data } });
+  // neth's yard welcomes bird's loaf by its own authored map (no word touched it); wren's bench is welcomed there by a spoken line; sol's
+  // bottle, given to dom, is welcomed on sol's tray by rule 3's seed line
+  const marks = [withConsent(m("neth/the-yard", "parcel", "neth", at(0, 0, 40)), { "bird/a-loaf": "welcomed" }), m("bird/a-loaf", "sited", "bird", at(5, 5)),
+    m("wren/a-bench", "sited", "wren", at(10, 10)), m("sol/the-tray", "sited", "sol", at(200, 200)), m("sol/the-bottle", "sited", "sol", at(200, 200, 0.4), { owned_by: "dom" })];
+  const world = printedTree(marks);
+  const lines = new Map([["neth/the-yard", { "wren/a-bench": "welcomed" }], ["sol/the-tray", { "sol/the-bottle": "welcomed" }]]);
+  const out = await writeSealedGroundWelcomes(world, SEAL(), { lines, applies: true, held: new Map() });
+  assert.equal(carrierOf(world), FIXTURE, "the writer's bytes are the World's positive fixture");
+  assert.deepEqual(out, { path: GROUND_WELCOMES_REL, pairs: 3, lines: 2, omitted: [], applies: true });
+  const bare = printedTree(marks.map(({ consent, ...rest }) => rest));
+  await writeSealedGroundWelcomes(bare, SEAL(), { lines: new Map(), applies: true, held: new Map() });
+  assert.equal(carrierOf(bare), EMPTY_FIXTURE, "no welcome in the tree is the World's empty fixture, written");
+  for (const [name, bytes] of [["ground-welcomes.fixture.json", FIXTURE], ["ground-welcomes.empty.fixture.json", EMPTY_FIXTURE]]) {
+    const returned = join("/var/tmp/rivet-POS-1629-w53", name);
+    if (existsSync(returned)) assert.equal(readFileSync(returned, "utf8"), bytes, `${name} is still the fixture the World returned`);
+  }
+});
+
+test("THE SEAL'S SPOKEN WELCOME REACHES THE FOLD: the real bridge's line makes the pair, the fresh fold binds it and prints bo's shed home; the pair removed, market", { skip }, async () => {
   await sealWith();
   const got = await linesOf(await header());
   assert.equal(got.applies, true);
   assert.deepEqual(plain(got.lines), { "ann/plot": { "bo/shed": "welcomed", "bo/crate": null } }, "the office's own lines, off S11's cleared fold with S11's words");
   const world = printedTree(PRINTED, { households: HOUSES });
   const out = await writeSealedGroundWelcomes(world, SEAL(), { ...got, held: CRATE_TAKEN });
-  // THE CARRIER, before any fold, in the World's own format
-  const doc = loadGroundWelcomes(join(world, GROUND_WELCOMES_REL));
-  assert.deepEqual(doc.seal, { settlement: "S11", snapshot: "2", digest: `sha256:${"a".repeat(64)}` });
-  assert.equal(doc.lines.length, 1);
-  const [line] = doc.lines;
-  assert.deepEqual({ ...line, record: line.record.length }, { ground: "ann/plot", holder: "hh:ann", thing: "bo/shed", word: "welcomed", record: 64, claim: null, seed: false, spoken: "welcomed" },
-    "the spoken welcome, bound to the ground's holder and the thing's printed record; spoken and seed kept apart");
-  // THE FOLD READS IT: home with the carrier, market without (suppressing it is the falsifier)
-  const withIt = tierIn(world, "bo/shed");
-  assert.equal(withIt.tier, "home", "the settlement held home, and the printed World now agrees");
-  assert.deepEqual(withIt.receipt.applied.map((l) => [l.ground, l.thing, l.word]), [["ann/plot", "bo/shed", "welcomed"]], `the surviving line is bound: ${JSON.stringify(withIt.receipt)}`);
-  assert.deepEqual(withIt.receipt.unbound, []);
-  assert.equal(tierIn(world, "bo/shed", { carrier: false }).tier, "market", "without the carrier the World prints market, as S232 did");
+  // THE CARRIER, before any fold: the thing and the ground, nothing else
+  assert.equal(carrierOf(world), '[\n {"thing":"bo/shed","ground":"ann/plot"}\n]\n');
+  // THE FRESH FOLD READS IT AS ITS OWN FRAME
+  const fresh = foldCli(world);
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.match(fresh.stderr, /of the fresh printout, this working tree: 1 welcome\(s\) bound, 0 authored welcome\(s\) resolved away, 0 not bound/);
+  assert.equal(fresh.tier("bo/shed"), "home", "the settlement held home, and the printed World now agrees");
+  assert.equal(tierWithout(world, "bo/shed", []), "market", "the pair removed: the World prints market, as S232 did");
   // THE ABSENCE S DECIDED: the crate's neutral line is left out, named with the seal's own decision, and nothing comes back
-  assert.deepEqual(out, { path: GROUND_WELCOMES_REL, lines: 1, omitted: [{ ground: "ann/plot", thing: "bo/crate", word: null, absent: [{ id: "bo/crate", held: "town-return" }] }], applies: true });
+  assert.deepEqual(out, { path: GROUND_WELCOMES_REL, pairs: 1, lines: 1, omitted: [{ ground: "ann/plot", thing: "bo/crate", word: null, absent: [{ id: "bo/crate", held: "town-return" }] }], applies: true });
   assert.equal(loadMarks(join(world, "WORLD", "marks")).some((m) => m.id === "bo/crate"), false, "no record is resurrected");
+});
+
+test("PRESENT-EMPTY IS NOT ABSENT: the fresh fold refuses a tree with no relation, rather than read an older one; `[]` folds", { skip }, async () => {
+  await sealWith();
+  const world = printedTree(PRINTED, { households: HOUSES });
+  await writeSealedGroundWelcomes(world, SEAL(), { ...(await linesOf(await header())), held: CRATE_TAKEN });
+  rmSync(join(world, GROUND_WELCOMES_REL));
+  const absent = foldCli(world);
+  assert.equal(absent.status, 1);
+  assert.match(absent.stderr, /REFUSING TO FOLD — --printout-frame: this tree carries no WORLD\/ground-welcomes\.json/);
+  writeFileSync(join(world, GROUND_WELCOMES_REL), EMPTY_FIXTURE);
+  const empty = foldCli(world);
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.equal(empty.tier("bo/shed"), "market", "an empty relation is a relation: no welcome in the frame");
 });
 
 // ── RULE 3'S SEED, PROVED IN THE RECORD (POS-1316 → POS-1628): no word from the ground's holder, the welcome is the gift's ─────────────
@@ -132,7 +191,7 @@ async function sealTheGift() {
   await ownerQ("INSERT INTO world_snapshot_folds (digest, state) VALUES ($1, $2)", [s10, JSON.stringify(kept)]);
 }
 
-test("RULE 3'S SEED, END TO END: a proved gift on the giver's tray, with no word from the ground, is carried seed: true, spoken: null, on its real claim, and the World folds the bottle home; with no carrier it is market", { skip }, async () => {
+test("RULE 3'S SEED, END TO END: a proved gift on the giver's tray, with no word from the ground, is the pair { bottle, tray } and nothing about how; the fresh fold prints the bottle home; the pair removed, market", { skip }, async () => {
   await sealTheGift();
   const got = await linesOf(await header());
   assert.equal(got.applies, true);
@@ -143,14 +202,60 @@ test("RULE 3'S SEED, END TO END: a proved gift on the giver's tray, with no word
   assert.deepEqual(plain(got.lines), { "sol/tray": { "sol/bottle": "welcomed" } }, "consentLines puts the seed's welcome on the tray it names");
   const world = printedTree([GIFT.plot, GIFT.tray, GIFT.bottle], { households: GIFT_HOUSES });
   const out = await writeSealedGroundWelcomes(world, SEAL(), { ...got, held: new Map() });
-  assert.deepEqual([out.lines, out.omitted], [1, []]);
-  const [line] = loadGroundWelcomes(join(world, GROUND_WELCOMES_REL)).lines;
-  assert.deepEqual({ ...line, record: line.record.length }, { ground: "sol/tray", holder: "hh:sols-house", thing: "sol/bottle", word: "welcomed", record: 64, claim: giftClaim, seed: true, spoken: null },
-    "seed and spoken kept apart: a proved gift, no ground word, on the bottle's real claim");
-  const withIt = tierIn(world, "sol/bottle");
-  assert.equal(withIt.tier, "home", "the gift's welcome reaches the printed World");
-  assert.deepEqual(withIt.receipt.applied.map((l) => [l.ground, l.thing, l.seed]), [["sol/tray", "sol/bottle", true]]);
-  assert.equal(tierIn(world, "sol/bottle", { carrier: false }).tier, "market", "without the carrier the World prints market, as S232 printed the bottle");
+  assert.deepEqual([out.pairs, out.lines, out.omitted], [1, 1, []]);
+  assert.equal(carrierOf(world), '[\n {"thing":"sol/bottle","ground":"sol/tray"}\n]\n', "the thing and the ground: no seed, no word, no claim, no household");
+  const fresh = foldCli(world);
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.equal(fresh.tier("sol/bottle"), "home", "the gift's welcome reaches the printed World");
+  assert.equal(tierWithout(world, "sol/bottle", []), "market", "the pair removed: market, as S232 printed the bottle");
+});
+
+test("AN AUTHORED WELCOME NO WORD TOUCHED IS A PAIR: the relation is complete, whether S recorded welcomes or not", { skip }, async () => {
+  // the plot's own map welcomes the shed, and S11 has no word on it
+  const authored = [withConsent(MARKS.plot, { "bo/shed": "welcomed" }), MARKS.bench, MARKS.yard, MARKS.shed];
+  await sealWith({ sealWords: [] });
+  const quiet = await linesOf(await header());
+  assert.equal(quiet.lines.size, 0, "S11 resolved no line");
+  const world = printedTree(authored, { households: HOUSES });
+  await writeSealedGroundWelcomes(world, SEAL(), { ...quiet, held: new Map() });
+  assert.deepEqual(pairsOf(world), [{ thing: "bo/shed", ground: "ann/plot" }]);
+  const fresh = foldCli(world);
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.equal(fresh.tier("bo/shed"), "home");
+  assert.equal(tierWithout(world, "bo/shed", []), "market", "the authored pair removed, the World resolves the welcome away: so it must be listed");
+  // a seal sealed before it recorded welcomes (POS-1316 C): no lines, and the tree's authored welcome is still its relation
+  await sealWith({ s11Stances: { ...WELCOMES_ON, welcomes: undefined } });
+  const legacy = await linesOf(await header());
+  assert.equal(legacy.applies, false);
+  const old = printedTree(authored, { households: HOUSES });
+  await writeSealedGroundWelcomes(old, SEAL(), { ...legacy, held: new Map() });
+  assert.deepEqual(pairsOf(old), [{ thing: "bo/shed", ground: "ann/plot" }], "never [] over an authored welcome");
+});
+
+test("NEUTRAL REMOVES AN AUTHORED WELCOME: S's sealed neutral leaves the pair out, and the fresh fold resolves the authored welcome away", { skip }, async () => {
+  await sealWith({ sealWords: [{ actor: "ann", on: "bo/shed", stance: "neutral" }] });
+  const got = await linesOf(await header());
+  assert.deepEqual(plain(got.lines), { "ann/plot": { "bo/shed": null } });
+  const world = printedTree([withConsent(MARKS.plot, { "bo/shed": "welcomed" }), MARKS.bench, MARKS.yard, MARKS.shed], { households: HOUSES });
+  await writeSealedGroundWelcomes(world, SEAL(), { ...got, held: new Map() });
+  assert.equal(carrierOf(world), EMPTY_FIXTURE);
+  const fresh = foldCli(world);
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.match(fresh.stderr, /0 welcome\(s\) bound, 1 authored welcome\(s\) resolved away/);
+  assert.equal(fresh.tier("bo/shed"), "market");
+  assert.match(readFileSync(join(world, "WORLD", "marks", "plot", "mark.md"), "utf8"), /consent: \{"bo\/shed":"welcomed"\}/, "no authored record is rewritten");
+});
+
+test("OPPOSITION STAYS: a spoken welcome on a thing the ground's own map opposes is no pair, and the shed is not home", { skip }, async () => {
+  await sealWith({ sealWords: [{ actor: "ann", on: "bo/shed", stance: "welcomed" }] });
+  const got = await linesOf(await header());
+  assert.deepEqual(plain(got.lines), { "ann/plot": { "bo/shed": "welcomed" } });
+  const world = printedTree([withConsent(MARKS.plot, { "bo/shed": "opposed" }), MARKS.bench, MARKS.yard, MARKS.shed], { households: HOUSES });
+  await writeSealedGroundWelcomes(world, SEAL(), { ...got, held: new Map() });
+  assert.equal(carrierOf(world), EMPTY_FIXTURE);
+  const fresh = foldCli(world);
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.notEqual(fresh.tier("bo/shed"), "home");
 });
 
 test("AN ABSENCE THE SEAL DID NOT DECIDE IS REFUSED BY NAME: the same crate line with no held entry stops the printout, and no carrier is written", { skip }, async () => {
@@ -170,45 +275,56 @@ test("A WORD AFTER THE SEAL CANNOT ALTER IT: ann's later neutral on the shed lea
   assert.equal(before["ann/plot"]["bo/shed"], "welcomed");
 });
 
-test("EVERY PRINTOUT WRITES ITS OWN SEAL'S CARRIER: a seal that recorded no welcomes, or counts no stance, carries an explicit empty one over a stale file", { skip }, async () => {
+test("EVERY PRINTOUT WRITES ITS OWN RELATION: a seal with no welcome, over a tree with none, writes [] over a stale file", { skip }, async () => {
   const world = printedTree(PRINTED, { households: HOUSES });
   await sealWith();
   await writeSealedGroundWelcomes(world, SEAL(11), { ...(await linesOf(await header())), held: CRATE_TAKEN });
-  assert.equal(loadGroundWelcomes(join(world, GROUND_WELCOMES_REL)).lines.length, 1, "control: S11's carrier holds its welcome");
-  // a seal sealed before it recorded welcomes (POS-1316 C): the same words, no lines
-  await sealWith({ s11Stances: { ...WELCOMES_ON, welcomes: undefined } });
-  const legacy = await linesOf(await header());
-  assert.equal(legacy.applies, false);
-  assert.equal(legacy.lines.size, 0);
-  await writeSealedGroundWelcomes(world, SEAL(12), { ...legacy, held: new Map() });
-  const after = loadGroundWelcomes(join(world, GROUND_WELCOMES_REL));
-  assert.deepEqual([after.seal.settlement, after.lines], ["S12", []], "the stale S11 carrier is replaced, never left and never deleted");
-  assert.equal(tierIn(world, "bo/shed").tier, "market", "and the World folds this seal's (no) welcomes, not yesterday's");
-  // a seal that counts no stance at all: no words are read, an empty carrier still
+  assert.equal(pairsOf(world).length, 1, "control: S11's relation holds its welcome");
+  // a seal that counts no stance at all: no words are read, and the tree has no authored welcome
   await sealWith({ s11Stances: null });
   const none = await linesOf(await header());
   assert.deepEqual([none.applies, none.lines.size], [false, 0]);
+  await writeSealedGroundWelcomes(world, SEAL(12), { ...none, held: new Map() });
+  assert.equal(carrierOf(world), EMPTY_FIXTURE, "the stale relation is replaced, never left and never deleted");
+  assert.equal(foldCli(world).tier("bo/shed"), "market", "and the World folds this printout's (no) welcomes, not yesterday's");
 });
 
-test("A RETRY OF THE SAME SEAL WRITES THE SAME BYTES", { skip }, async () => {
+test("A RETRY OF THE SAME SEAL WRITES THE SAME BYTES; ON A MOVED MAIN IT WRITES THAT TREE'S RELATION, FRESH", { skip }, async () => {
   await sealWith();
   const world = printedTree(PRINTED, { households: HOUSES });
-  const bytes = async () => {
+  const write = async () => {
     await writeSealedGroundWelcomes(world, SEAL(), { ...(await linesOf(await header())), held: CRATE_TAKEN });
-    return readFileSync(join(world, GROUND_WELCOMES_REL), "utf8");
+    return carrierOf(world);
   };
-  const first = await bytes();
-  assert.equal(await bytes(), first);
+  const first = await write();
+  assert.equal(await write(), first);
+  // between a raced push and its re-run, a pull request lands on main: cy's yard now authors a welcome for the shed (invented)
+  const yard = join(world, "WORLD", "marks", "yard", "mark.md");
+  writeFileSync(yard, readFileSync(yard, "utf8").replace("\n---\n", `\nconsent: {"bo/shed":"welcomed"}\n---\n`));
+  const rerun = await write();
+  assert.notEqual(rerun, first, "the re-run's relation is its own tree's, not the raced printout's");
+  assert.deepEqual(pairsOf(world), [{ thing: "bo/shed", ground: "ann/plot" }, { thing: "bo/shed", ground: "cy/yard" }]);
 });
 
-test("welcomeLinesForPrint leaves out only what S held; any other absence is kept for the encoder to refuse; present lines are untouched", () => {
+test("welcomeLinesForPrint leaves out only what S held, sets aside any other absence as unbound, and leaves present lines untouched", () => {
   const lines = new Map([["g/plot", { "t/held": null, "t/lost": "welcomed", "t/here": "welcomed" }], ["g/gone", { "t/here": "welcomed" }]]);
   const printed = new Set(["g/plot", "t/here"]);
   const held = new Map([["t/held", { held: "limit" }], ["g/gone", { held: "town-return" }]]);
   const out = welcomeLinesForPrint(lines, { printed, held });
-  assert.deepEqual(plain(out.lines), { "g/plot": { "t/lost": "welcomed", "t/here": "welcomed" } });
+  assert.deepEqual(plain(out.lines), { "g/plot": { "t/here": "welcomed" } });
   assert.deepEqual(out.omitted, [
     { ground: "g/plot", thing: "t/held", word: null, absent: [{ id: "t/held", held: "limit" }] },
     { ground: "g/gone", thing: "t/here", word: "welcomed", absent: [{ id: "g/gone", held: "town-return" }] },
   ]);
+  assert.deepEqual(out.unbound, [{ ground: "g/plot", thing: "t/lost", word: "welcomed", absent: ["t/lost"] }]);
+});
+
+test("effectiveWelcomePairs: authored welcomes kept, a line's welcome added, its null removing, opposition kept, and only the tree's own things", () => {
+  const marks = [
+    { id: "g/a", consent: { "t/1": "welcomed", "t/2": "welcomed", "t/3": "opposed", "t/away": "welcomed", "g/a": "welcomed" } },
+    { id: "g/b" }, { id: "t/1" }, { id: "t/2" }, { id: "t/3" }, { id: "t/4" }, { id: "t/bad", _error: "unreadable" },
+  ];
+  const lines = new Map([["g/a", { "t/2": null, "t/3": "welcomed" }], ["g/b", { "t/4": "welcomed", "t/bad": "welcomed" }]]);
+  assert.deepEqual(effectiveWelcomePairs(marks, lines), [{ thing: "t/1", ground: "g/a" }, { thing: "t/4", ground: "g/b" }]);
+  assert.deepEqual(marks[0].consent, { "t/1": "welcomed", "t/2": "welcomed", "t/3": "opposed", "t/away": "welcomed", "g/a": "welcomed" }, "no record is changed");
 });
