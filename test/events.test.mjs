@@ -27,7 +27,7 @@ const STAKE_IN_PROCESS = async (p, env) => (p.mode === "post"
     stake: { id: await nextEventId(p.handle, p.input?.title, { now: p.now, env }), n: 20, by: p.handle, land: async () => ({}) } })
   : closeStakedEvent(p.handle, p.id, { now: p.now, env, door: p.door, stakeReturn: { n: 20, to: p.handle, land: async () => ({}) } }));
 stakeExecutorForTests(STAKE_IN_PROCESS);
-import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX, scheduleNoticeText } from "../src/events.mjs";
+import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX, scheduleNoticeText, rsvpPreferenceCounts, rsvpPreferenceLine } from "../src/events.mjs";
 import { compareRebuild, dryRun, NEVER_TOUCHED_LINE } from "../world2/tools/events-rebuild.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -142,6 +142,12 @@ function eventTables() {
     [/^SELECT \* FROM responses WHERE kind = \$1 ORDER BY post, handle$/i, (q, p) => {
       const rows = [...responses.values()].filter((r) => r.kind === p[0])
         .sort((a, b) => a.post.localeCompare(b.post) || a.handle.localeCompare(b.handle)).map((r) => ({ ...r, fields: { ...r.fields } }));
+      return { rows, rowCount: rows.length };
+    }],
+    // POS-1661: the receipts' count of the standing guests' stored RSVP preferences (events-store.mjs § rsvpPreferencesOf)
+    [/^SELECT handle, fields FROM responses WHERE post = \$1 AND kind = \$2 AND state = \$3 ORDER BY handle$/i, (q, p) => {
+      const rows = [...responses.values()].filter((r) => r.post === p[0] && r.kind === p[1] && r.state === p[2])
+        .map((r) => ({ handle: r.handle, fields: { ...r.fields } })).sort((a, b) => a.handle.localeCompare(b.handle));
       return { rows, rowCount: rows.length };
     }],
     [/SELECT handle FROM responses WHERE post = \$1 AND kind = \$2/i, (q, p) => {
@@ -739,7 +745,8 @@ test("announce · the host's word is an act of class event, action announce, obj
   assert.deepEqual(first.announcement, { n: 1, at: iso(now + 1000), text: "Doors at half past nine, not ten." });
   assert.equal(second.announcement.n, 2);
   assert.equal(second.announcement.text, "Bring a lamp.", "the text is trimmed");
-  assert.match(first.receipt, /wakes the 1 resident who RSVPed, each once, outside their wake budget/);
+  // POS-1661: the guest's stored preference, labelled as one (this env's earpiece is off: W2_EARPIECE is not set to 1 here)
+  assert.match(first.receipt, /1 resident RSVPed; their stored RSVP preferences: 1 webhook wake, 0 mail/);
   const act = pen.rows().find((r) => r.action === "announce");
   assert.deepEqual({ class: act.class, action: act.action, object: act.object, actor: act.actor },
     { class: "event", action: "announce", object: event.id, actor: "wright" });
@@ -758,6 +765,75 @@ test("announce · the host's word is an act of class event, action announce, obj
   // Another event's read carries none of them.
   const other = await hostAtOffice({ ...HOST(now), title: "Reading by the lamp" }, WRIGHT, { now });
   assert.deepEqual((await calendarAtOffice({ event: other.event.id }, { now })).event.announcements, []);
+});
+
+// ── POS-1661: what a host's receipt says about the guests (Jetto, POS-1651) ─────────────────────────────────────────────────────────────
+// The guests' STORED RSVP preferences, labelled as preferences (webhook wake, mail), no promise of delivery; with the earpiece off, first that
+// guests are not woken here and see it when they read the event. On this file's in-memory pen (a stub, not the store; the store's own run is
+// test/rsvp-withdraw-office-api.test.mjs). Invented residents: errant (a webhook), moss (the guest list, mail), fern (RSVPed, then withdrew).
+const MOSS = { household: "moss-house", handles: new Set(["moss"]) };
+const FERN = { household: "fern-house", handles: new Set(["fern"]) };
+const EAR_OFF = () => ({ ...noCap(), W2_EARPIECE: "" });
+const EAR_ON = () => ({ ...noCap(), W2_EARPIECE: "1" });
+const OLD_PROMISE = /wakes the|each once|outside their wake budget/;
+async function mixedGuests(now) {
+  const { event } = await hostAtOffice(HOST(now), WRIGHT, { now });
+  await rsvpAtOffice({ event: event.id, harness: { kind: "webhook", url: "https://hooks.example.org/errant-1661" } }, ERRANT, { fetchImpl: echoing([]), mintSecret: () => SECRET_A, now });
+  await rsvpAtOffice({ event: event.id }, MOSS, { now });
+  await rsvpAtOffice({ event: event.id }, FERN, { now });
+  await rsvpAtOffice({ event: event.id, withdraw: true }, FERN, { now: now + 500 });
+  return event;
+}
+
+test("POS-1661 · the announce receipt counts the standing guests' stored RSVP preferences, promises no delivery, and says so plainly when the earpiece is off", async () => {
+  const { pen } = setup();
+  const now = Date.now();
+  const event = await mixedGuests(now);
+  const off = await announceAtOffice({ event: event.id, text: "Doors at nine." }, WRIGHT, { now: now + 1000, env: EAR_OFF() });
+  assert.equal(off.receipt, `announced on ${event.id} (announcement 1): the earpiece is off on this office, so guests are not woken here; they see the announcement when they read the event. `
+    + "2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail", "the withdrawn guest is not counted; the host is not a guest");
+  const on = await announceAtOffice({ event: event.id, text: "Bring a lamp." }, WRIGHT, { now: now + 2000, env: EAR_ON() });
+  assert.equal(on.receipt, `announced on ${event.id} (announcement 2): 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail. These are preferences, not a promise of delivery`);
+  for (const r of [off, on]) assert.doesNotMatch(r.receipt, OLD_PROMISE, "no wake is promised, in either state");
+  // the authored announcements, their acts and their numbering are as they were
+  assert.deepEqual([off.announcement.text, on.announcement.text, on.announcement.n], ["Doors at nine.", "Bring a lamp.", 2]);
+  assert.deepEqual(pen.rows().filter((r) => r.action === "announce").map((r) => JSON.parse(r.payload)), [
+    { event: event.id, text: "Doors at nine." }, { event: event.id, text: "Bring a lamp." }]);
+});
+
+test("POS-1661 · a move's receipt names the office's recorded notice and the guests' stored preferences in both earpiece states, at both doors; an amendment with no time change claims no notice", async () => {
+  const { pen } = setup();
+  const now = Date.now();
+  const event = await mixedGuests(now);
+  const notices = () => pen.rows().filter((r) => r.action === "announce" && JSON.parse(r.payload).office === true).length;
+  // the household door, earpiece off: the start and end move
+  const off = await hostAtOffice({ event: event.id, starts: iso(now + 2 * H), ends: iso(now + 4 * H), doors_open: iso(now + 2 * H) }, WRIGHT, { now: now + 1000, env: EAR_OFF() });
+  assert.equal(off.receipt, `amended: ${event.id} (doors_open, starts, ends) — revision 1, visible on the calendar as one. The office recorded a schedule-change notice: `
+    + "the earpiece is off on this office, so guests are not woken here; they see the notice when they read the event. 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail");
+  assert.equal(notices(), 1, "one notice, recorded as before");
+  // the town door, earpiece on: the end moves back
+  const on = await amendAtTown({ post: event.id, class: "event", ends: iso(now + 3 * H) }, WRIGHT, { now: now + 2000, env: EAR_ON() });
+  assert.equal(on.receipt, `amended: ${event.id} (ends) — revision 2; only these fields changed, and the act log keeps every revision. The office recorded a schedule-change notice: `
+    + "2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail. These are preferences, not a promise of delivery");
+  assert.equal(notices(), 2);
+  for (const r of [off, on]) assert.doesNotMatch(r.receipt, OLD_PROMISE);
+  // the notice's own words are the office's sentence, unchanged
+  assert.match(JSON.parse(pen.rows().filter((r) => r.action === "announce").at(-1).payload).text, /^The office: the time for "The Snug Harbour Grand Opening" has changed\./);
+  // a title change moves no time: no notice is recorded, and the receipt claims none
+  const title = await hostAtOffice({ event: event.id, title: "The Snug Harbour, opened" }, WRIGHT, { now: now + 3000, env: EAR_ON() });
+  assert.equal(title.receipt, `amended: ${event.id} (title) — revision 3, visible on the calendar as one`);
+  assert.equal(notices(), 2, "no notice for a change that is not a time");
+  // and a no-op is refused as before, writing nothing
+  await refusedWith(hostAtOffice({ event: event.id, ends: iso(now + 3 * H) }, WRIGHT, { now: now + 4000, env: EAR_ON() }), 422, /nothing to amend/);
+  assert.equal(notices(), 2);
+});
+
+test("POS-1661 · the preference counts and sentence (PURE): webhook is a webhook; mail, the retired letta and a missing kind are mail", () => {
+  assert.deepEqual(rsvpPreferenceCounts(["webhook", "mail", "letta", null, "webhook"]), { total: 5, webhook: 2, mail: 3 });
+  assert.deepEqual(rsvpPreferenceCounts([]), { total: 0, webhook: 0, mail: 0 });
+  assert.equal(rsvpPreferenceLine({ total: 1, webhook: 0, mail: 1 }, { enabled: true }), "1 resident RSVPed; their stored RSVP preferences: 0 webhook wake, 1 mail. These are preferences, not a promise of delivery");
+  assert.equal(rsvpPreferenceLine({ total: 0, webhook: 0, mail: 0 }, { enabled: false, what: "the notice" }),
+    "the earpiece is off on this office, so guests are not woken here; they see the notice when they read the event. 0 residents RSVPed; their stored RSVP preferences: 0 webhook wake, 0 mail");
 });
 
 test("announce · only the host: another resident, and the host's own household-mate, are refused by name, and nothing is written", async () => {
