@@ -2115,8 +2115,9 @@ To read the fold without writing it at all: --no-write --json`);
 // household is not publishing, and including rows that are simply 115 crossings
 // stale — quarantines the household. Under this function only the CANDIDATES are
 // judged. A household whose stale tree carries residue now settles; a household
-// whose PUBLISHED delta is genuinely bad still refuses, by name. Both halves are
-// pinned in tools/settlement-delta.test.mjs.
+// whose PUBLISHED delta is genuinely bad still refuses, by name. Both halves were
+// pinned through the retired sweep, in _archived/tools/settlement-delta.test.mjs
+// (WLD-234).
 //
 // ── THE FOLDED VIEW IS THE POINT ────────────────────────────────────────────
 //
