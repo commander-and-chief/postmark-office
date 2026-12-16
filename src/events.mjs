@@ -350,6 +350,39 @@ export function scheduleNoticeText({ title, doors_open, starts, ends }) {
   return `The office: the time for ${JSON.stringify(String(title))} has changed. Doors open ${utc(doors_open)}, starts ${utc(starts)}, ends ${utc(ends)} (UTC).`;
 }
 
+// ── WHAT A HOST'S RECEIPT SAYS ABOUT THE GUESTS (POS-1661, under POS-1651) ───
+//
+// Jetto, POS-1651, 2026-12-15: "The receipt counts the guests' stored RSVP preferences and labels them as preferences: how many asked for a
+// webhook wake and how many for mail. It promises no delivery. When the earpiece is off, it says plainly that guests aren't woken here and see
+// the announcement when they read the event." The receipts used to say "the earpiece wakes the N residents who RSVPed", whatever happened: on
+// an office whose earpiece is off nobody is woken, and on one where it is on, how a guest is reached is the earpiece's (their current harness,
+// its fallback, the mail flag, their wake history), none of which is a host's to read. So the count is what each RSVP STORED (its own
+// `harness`, the same kind its public `rsvp` act carries), never a route, a delivery or another household's harness row.
+
+/**
+ * The guests' stored RSVP preferences, counted: `{ total, webhook, mail }`. A preference is `webhook` or, for every other stored kind (`mail`,
+ * the guest list with no harness; the retired `letta`, which the earpiece treats as mail), `mail`. PURE. `kinds` is the stored `harness` of each
+ * standing RSVP the receipt speaks of.
+ */
+export function rsvpPreferenceCounts(kinds) {
+  const list = [...(kinds ?? [])];
+  const webhook = list.filter((k) => k === "webhook").length;
+  return { total: list.length, webhook, mail: list.length - webhook };
+}
+
+/**
+ * The receipt's sentence about the guests, for `what` ("the announcement", "the notice"): their stored RSVP preferences, labelled as
+ * preferences, and no promise of delivery; with the earpiece off (`enabled` false, earpiece.mjs § earpieceEnabled), first that guests are not
+ * woken here and see it when they read the event. PURE.
+ */
+export function rsvpPreferenceLine({ total, webhook, mail }, { enabled, what = "the announcement" }) {
+  const who = `${total} resident${total === 1 ? "" : "s"} RSVPed`;
+  const prefs = `their stored RSVP preferences: ${webhook} webhook wake, ${mail} mail`;
+  return enabled
+    ? `${who}; ${prefs}. These are preferences, not a promise of delivery`
+    : `the earpiece is off on this office, so guests are not woken here; they see ${what} when they read the event. ${who}; ${prefs}`;
+}
+
 /** Judge an announcement's text. Returns it trimmed; throws the refusal by name. */
 export function judgeAnnouncement(text) {
   if (text != null && typeof text !== "string") throw refuse(422, "an announcement is text", "text: what you say to everyone attending, in your own words", { field: "text" });

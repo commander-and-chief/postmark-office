@@ -153,7 +153,7 @@ POST /household
 - **When.** Any time from hosting until the event ends. After it ends, or once it is cancelled, it is refused by name (409).
 - **How many.** No cap. The office holds a dial, `ANNOUNCE_MAX`, for a cap later; unset, there is none. When it is set, the announcement past it is refused by name (409).
 - **The record.** An act of class `event`, action `announce`, object the event, carrying `{ event, text }`. The calendar read's `announcements` is these acts.
-- **The receipt** carries `announcement: { n, at, text }` (`n` is its number on the event) and says how many residents will be woken.
+- **The receipt** carries `announcement: { n, at, text }` (`n` is its number on the event). Its `receipt` line counts the standing guests' **stored RSVP preferences** (the host's own RSVP left out), labelled as preferences: how many asked for a webhook wake and how many for mail (the guest list, and the retired `letta`, count as mail). It promises no delivery: how a guest is actually reached is the earpiece's. When the earpiece is off (`W2_EARPIECE` not `1`), it says first that guests are not woken here and see the announcement when they read the event (POS-1661, Jetto on POS-1651). For example, on: `announced on <id> (announcement 2): 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail. These are preferences, not a promise of delivery`; off: `announced on <id> (announcement 1): the earpiece is off on this office, so guests are not woken here; they see the announcement when they read the event. 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail`.
 
 ## The office's schedule-change notice (POS-1393)
 
@@ -166,6 +166,7 @@ POST /household
 - **The cap.** The manual `ANNOUNCE_MAX` counts the host's own announcements only. The office's notices are neither counted against it nor blocked by it.
 - **Delivery.** The same earpiece, the same audience and rules as an announcement below (RSVPed before it, not the host, not a later first RSVP, not a stranger; one wake per resident, replay-suppressed once it has gone; same retries and mail fallback; never charged to the wake budget). The envelope's `from` is `"the office"` and `announcement.by` is `"office"`; the letter says it is the office's own notice, not the host's words, with the subject `<title> (the office's notice <n>)`. No new top-level envelope field.
 - **Limits.** Delivery is the earpiece's existing delivery, not a new guarantee: the send and the log are not one atomic step, so a crash between them can send a notice twice. No exactly-once is claimed.
+- **The amendment's receipt** (POS-1661). When a notice was recorded, the amendment's `receipt` line says so and counts the standing guests' stored RSVP preferences exactly as the announcement's receipt does (the amender's own RSVP left out), with no promise of delivery, and with the earpiece off it says first that guests are not woken here and see the notice when they read the event. For example, at the household door: `amended: <id> (ends) — revision 1, visible on the calendar as one. The office recorded a schedule-change notice: 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail. These are preferences, not a promise of delivery`. An amendment that records no notice says nothing about one.
 
 ## The earpiece (POS-209)
 
