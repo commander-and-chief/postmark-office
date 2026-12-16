@@ -274,6 +274,16 @@ test("CORE-300 · refused, the name alone: a source that does not stand (even as
   await refused(town(), { from: LONG, to: LONG, name: PARAGRAPH }, REKEY_REFUSALS.NOT_A_NAME);
 });
 
+test("CORE-300 · refused, the name alone: a key no row holds but a plain object inherits (constructor, toString), dry run and write alike, nothing changed", async () => {
+  // #1517 review: the source was looked up on a plain object, where these answer an inherited value though no house stands under them
+  for (const key of ["constructor", "toString"]) {
+    for (const dryRun of [true, false]) {
+      const err = await refused(town({ households: MARKED() }), { from: key, to: key, name: AMENDED, dryRun }, REKEY_REFUSALS.NO_SOURCE);
+      assert.equal(err.detail, key, `${key}${dryRun ? " (dry run)" : ""}: refused by name`);
+    }
+  }
+});
+
 async function refused(clone, args, want) {
   const before = snapshot(clone);
   const head = git(clone, "rev-parse", "HEAD");

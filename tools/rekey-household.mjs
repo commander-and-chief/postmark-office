@@ -139,10 +139,11 @@ function printedOnlyChanges(after, clone, own) {
  * that did not land finds the name already in the store, writes it no more, and lands the files.
  */
 function planNameOnly({ from, name, rows, clone, date }) {
-  const houses = registryFromRows(rows).households ?? {};
-  const before = houses[from];
-  if (!before) throw refuse(REKEY_REFUSALS.NO_SOURCE, from);
+  // The source is a CURRENT ROW of the store, found by its slug: membership first, never a plain-object lookup, where `constructor`
+  // or `toString` would answer an inherited value for a house that does not stand (#1517 review)
   const row = rows.households.find((r) => r.slug === from);
+  if (!row) throw refuse(REKEY_REFUSALS.NO_SOURCE, from);
+  const before = (registryFromRows(rows).households ?? {})[from];
   const after = { ...rows, households: rows.households.map((r) => (r === row ? { ...r, name } : r)) };
   const { filesHouses, printedHouses } = printedOnlyChanges(after, clone, [from]);
 
