@@ -777,7 +777,9 @@ test("POS-1393 · the office's notice wakes each RSVPed resident exactly once, l
     assert.equal(body.from, OFFICE_VOICE);
     assert.equal(body.announcement.by, "office");
     assert.equal(body.announcement.text, NOTICE.text);
-    assert.match(body.announcement.text, /^The office: the time for "The Reading" has changed\. Doors open 2026-.*Z, starts .*Z, ends .*Z \(UTC\)\.$/);
+    // the Machine-Mumble Midge: what is delivered reads as a person reads a date, in UTC, with no raw ISO instant in it
+    assert.match(body.announcement.text, /^The office: the time for "The Reading" has changed\. Doors open \w{3}, \w{3} \d{1,2}, 2026, \d{2}:\d{2} UTC; starts .* UTC; ends .* UTC\.$/);
+    assert.doesNotMatch(body.announcement.text, /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
     assert.equal(hook.got[0].headers["x-postmark-kind"], "announcement");
     assert.ok(verifySignature("bo-secret", hook.got[0].body, hook.got[0].headers["x-postmark-signature"]));
     assert.deepEqual(letters.map((l) => [l.to, l.title]), [["ana", "The Reading (the office's notice 1)"]]);
