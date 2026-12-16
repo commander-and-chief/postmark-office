@@ -481,18 +481,22 @@ async function amendEvent(handle, id, input, { now, env, door }) {
     // RSVPed residents from it with no new service or send here; `office: true` labels it the office's, not the host's words. Its actor is the real
     // amender, and it is written here, not through announceAtOffice, so no one's manual announce permission or cap is borrowed or widened. It is never
     // written by a projector or a rebuild: this is the amendment's own pen.
+    let noticed = "";
     if (changed.some((k) => TIME_FIELDS.includes(k))) {
       const notice = scheduleNoticeText({ title: now_.title, doors_open: now_.doors_open, starts: now_.starts, ends: now_.ends });
       await insertAct(client, actRow({ action: ACT_ANNOUNCE, actor: handle, event: id,
         payload: { event: id, text: notice, office: true, amendment: actId, changed: changed.filter((k) => TIME_FIELDS.includes(k)) }, place, now }));
+      // POS-1661: the receipt says the notice was recorded, and what the guests' stored RSVP preferences are, never that anyone is reached;
+      // an amendment that records no notice (no real time change) says nothing about one
+      noticed = `. The office recorded a schedule-change notice: ${rsvpPreferenceLine(await rsvpPreferencesOf(client, id, { except: handle }), { enabled: earpieceEnabled(env), what: "the notice" })}`;
     }
     const view = eventView(row, await rsvpHandles(client, id), now, await announcementsOf(client, [id]));
     const amended = namesFor(door, changed);
     return door === "household"
       ? { event: view, act_id: actId, amended,
-          receipt: `amended: ${id} (${amended.join(", ")}) — revision ${row.revised}, visible on the calendar as one`, read: READ_HINT(id) }
+          receipt: `amended: ${id} (${amended.join(", ")}) — revision ${row.revised}, visible on the calendar as one${noticed}`, read: READ_HINT(id) }
       : { post: view, act_id: actId, amended,
-          receipt: `amended: ${id} (${amended.join(", ")}) — revision ${row.revised}; only these fields changed, and the act log keeps every revision`, read: POST_READ_HINT(id) };
+          receipt: `amended: ${id} (${amended.join(", ")}) — revision ${row.revised}; only these fields changed, and the act log keeps every revision${noticed}`, read: POST_READ_HINT(id) };
   }, env);
 }
 
@@ -1262,12 +1266,13 @@ export async function announceAtOffice(fields, key, { now = Date.now(), env = pr
       throw refuse(409, `"${id}" already carries ${spoken} announcement${spoken === 1 ? "" : "s"}, the most this office allows`, `the office's ${ANNOUNCE_MAX_ENV} dial is ${max}`);
     const payload = { event: id, text };
     const actId = await insertAct(client, actRow({ action: ACT_ANNOUNCE, actor: handle, event: id, payload, place: placeOfRow(prev), now }));
-    const attending = (await rsvpHandles(client, id)).filter((h) => h !== handle);
+    // POS-1661: the guests' stored RSVP preferences, labelled as preferences, and no promise of delivery (events.mjs § rsvpPreferenceLine)
+    const prefs = await rsvpPreferencesOf(client, id, { except: handle });
     const n = before.length + 1;
     return {
       event: id, handle, act_id: actId,
       announcement: { n, at: new Date(now).toISOString(), text },
-      receipt: `announced on ${id} (announcement ${n}): the earpiece wakes the ${attending.length} resident${attending.length === 1 ? "" : "s"} who RSVPed, each once, outside their wake budget`,
+      receipt: `announced on ${id} (announcement ${n}): ${rsvpPreferenceLine(prefs, { enabled: earpieceEnabled(env), what: "the announcement" })}`,
       read: READ_HINT(id),
     };
   }, env);
