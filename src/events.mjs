@@ -367,6 +367,15 @@ export function noticeClock(v) {
   return ms ? `${hm}:${two(s)}.${String(ms).padStart(3, "0")}` : `${hm}:${two(s)}`;
 }
 
+/** One UTC instant as a person reads it, for the office's own letters (the Midge's follow-up, Rivet on office #1506): "Wed, Dec 16, 2026,
+ *  20:00 UTC". `toMinute` writes the clock to the minute, for a moment that only says WHEN something was sent (a letter's "at"); an event's
+ *  own time is never cut, so a person is never sent to a time that is not the event's. */
+export function noticeInstant(v, { toMinute = false } = {}) {
+  const d = new Date(v);
+  const clock = toMinute ? `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}` : noticeClock(v);
+  return `${noticeDay(v)}, ${clock} UTC`;
+}
+
 /** The notice's words: the office's own sentence, then the complete new times in UTC, readably: the day is named once, and named again only for
  *  a time that falls on a different UTC day (doors the night before, a late end, a multi-day event). The title is the host's content, so it is
  *  set in the sentence as a quoted, escaped value (JSON-style: embedded quotes, backslashes and newlines are escaped), never as bare words that
