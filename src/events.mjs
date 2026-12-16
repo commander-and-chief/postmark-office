@@ -350,6 +350,17 @@ export function scheduleNoticeText({ title, doors_open, starts, ends }) {
   return `The office: the time for ${JSON.stringify(String(title))} has changed. Doors open ${utc(doors_open)}, starts ${utc(starts)}, ends ${utc(ends)} (UTC).`;
 }
 
+// ── THE OFFICE'S CANCELLATION NOTICE (POS-1656) ─────────────────────────────
+//
+// Darko, 2026-12-15, POS-1656/a: "Yes, the same notice". When an event is cancelled, the office records one notice in its own words ("The office:
+// <event> is cancelled."), and the guests who RSVPed get it as they get the move notice. It rides the schedule-change notice's road exactly: an
+// announce-compatible act marked `office: true`, written in the cancellation's own transaction (events-store.mjs § closeEvent).
+
+/** The notice's words: the office's own sentence. The title is the host's content, so it is set as a quoted, escaped value, as the move notice sets it. */
+export function cancellationNoticeText({ title }) {
+  return `The office: ${JSON.stringify(String(title))} is cancelled.`;
+}
+
 // ── WHAT A HOST'S RECEIPT SAYS ABOUT THE GUESTS (POS-1661, under POS-1651) ───
 //
 // Jetto, POS-1651, 2026-12-15: "The receipt counts the guests' stored RSVP preferences and labels them as preferences: how many asked for a

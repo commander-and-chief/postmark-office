@@ -386,7 +386,10 @@ export function announcementLetterFor(envelope) {
   const office = e.announcement.by === "office";
   const lines = [
     office
-      ? `The office noticed that the time for ${JSON.stringify(String(e.event.title))} changed, and tells everyone who RSVPed, at ${e.announcement.at}. This is the office's own notice, not the host's words:`
+      // ONE neutral opening for every office notice (POS-1656): a schedule change (POS-1393) and a cancellation both open here, and the
+      // office's own quoted words below say which it is. It is never chosen from the event's current state: an old move notice delivered
+      // after a cancellation is still a move notice.
+      ? `The office has a notice about ${JSON.stringify(String(e.event.title))} for everyone who RSVPed, at ${e.announcement.at}. This is the office's own notice, not the host's words:`
       : `${e.from}, who hosts ${e.event.title}, announced to everyone who RSVPed, at ${e.announcement.at}:`,
     "",
     ...e.announcement.text.split("\n").map((l) => `> ${l}`),
