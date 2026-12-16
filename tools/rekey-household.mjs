@@ -291,7 +291,8 @@ function describe(plan, { dryRun }) {
     out.push(plan.store
       ? "store: households — 1 row: the name only; key, formerly, provisional, residents, accounts and membership unchanged"
       : "store: no change (the name already stands)");
-    out.push(`town files: ${REGISTRY_PATH} (the one household's name), ${plan.cards.map((c) => c.path).join(", ") || "no card line to change"}`);
+    const files = `town files: ${REGISTRY_PATH} (the one household's name), ${plan.cards.map((c) => c.path).join(", ") || "no card line to change"}`;
+    out.push(files);
     out.push("ledger: no line (the key does not move, and nothing is paid)");
     return out.join("\n");
   }
