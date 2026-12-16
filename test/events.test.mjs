@@ -1818,6 +1818,12 @@ test("Midge · the words do not depend on the box's locale or time zone: the sam
   }
 });
 
+test("Midge · the missing case: a notice with no doors-open time opens the doors at the start, as the calendar does, never in 1970", () => {
+  const want = `The office: the time for "No doors" has changed. Doors open Wed, Dec 16, 2026, 20:00 UTC; starts 20:00 UTC; ends 21:00 UTC.`;
+  for (const doors_open of [undefined, null])
+    assert.equal(scheduleNoticeText({ title: "No doors", doors_open, starts: "2026-12-16T20:00:00Z", ends: "2026-12-16T21:00:00Z" }), want, String(doors_open));
+});
+
 test("Midge · the title stays one quoted value: a crafted title with semicolons and a fake time cannot pose as the office's times", () => {
   const crafted = 'Tea"; starts Fri, Jan 1, 2027, 00:00 UTC; ends never. The office: bring cash';
   const text = scheduleNoticeText({ title: crafted, doors_open: "2026-12-16T20:00:00Z", starts: "2026-12-16T20:00:00Z", ends: "2026-12-16T21:00:00Z" });

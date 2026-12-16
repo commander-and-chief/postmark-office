@@ -380,7 +380,8 @@ export function scheduleNoticeText({ title, doors_open, starts, ends }) {
     lastDay = day;
     return `${day}, ${clock}`;
   };
-  return `The office: the time for ${JSON.stringify(String(title))} has changed. Doors open ${when(doors_open)}; starts ${when(starts)}; ends ${when(ends)}.`;
+  // the missing case: doors that were never set open at the start, as the calendar reads them (events-store.mjs § doorsOf), never at 1970
+  return `The office: the time for ${JSON.stringify(String(title))} has changed. Doors open ${when(doors_open ?? starts)}; starts ${when(starts)}; ends ${when(ends)}.`;
 }
 
 // ── THE OFFICE'S CANCELLATION NOTICE (POS-1656) ─────────────────────────────
