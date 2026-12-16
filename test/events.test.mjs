@@ -27,12 +27,23 @@ const STAKE_IN_PROCESS = async (p, env) => (p.mode === "post"
     stake: { id: await nextEventId(p.handle, p.input?.title, { now: p.now, env }), n: 20, by: p.handle, land: async () => ({}) } })
   : closeStakedEvent(p.handle, p.id, { now: p.now, env, door: p.door, stakeReturn: { n: 20, to: p.handle, land: async () => ({}) } }));
 stakeExecutorForTests(STAKE_IN_PROCESS);
-import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX, scheduleNoticeText, rsvpPreferenceCounts, rsvpPreferenceLine } from "../src/events.mjs";
+import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX, scheduleNoticeText, noticeDay, noticeClock, rsvpPreferenceCounts, rsvpPreferenceLine } from "../src/events.mjs";
 import { compareRebuild, dryRun, NEVER_TOUCHED_LINE } from "../world2/tools/events-rebuild.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const H = 3_600_000;
 const iso = (t) => new Date(t).toISOString();
+// The Machine-Mumble Midge: an independent reading of how the office's notice should write a time (built from the ISO string and Intl, not
+// from src's helpers), so the notice tests check the words, not the code against itself. `prev` is the time written just before it, if any.
+const ISO_INSTANT = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+const readable = (v, prev) => {
+  const s = iso(Date.parse(v));
+  const sec = s.slice(17, 19), ms = s.slice(20, 23);
+  const clock = `${s.slice(11, 16)}${ms !== "000" ? `:${sec}.${ms}` : sec !== "00" ? `:${sec}` : ""} UTC`;
+  if (prev != null && iso(Date.parse(prev)).slice(0, 10) === s.slice(0, 10)) return clock;
+  const day = new Date(s).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  return `${day}, ${clock}`;
+};
 
 // ── the two tables, in memory ───────────────────────────────────────────────
 
@@ -953,7 +964,9 @@ test("POS-1393 · each of ends, starts and doors-open, really moved, records ONE
     assert.ok(Number(mine[0].id) > Number(amendAct.id), "the notice follows the amendment's own act");
     // LAW (POS-1393, Wright): the copy is "The office: the time for [event title] has changed." then the complete new times, in UTC
     const v = r.event;
-    assert.equal(mine[0].p.text, `The office: the time for ${JSON.stringify(`Moves by ${field}`)} has changed. Doors open ${iso(Date.parse(v.doors_open))}, starts ${iso(Date.parse(v.starts))}, ends ${iso(Date.parse(v.ends))} (UTC).`);
+    // the Machine-Mumble Midge (week 52, Discussion #100): the times are written as a person reads them, in UTC, never as raw ISO instants
+    assert.equal(mine[0].p.text, `The office: the time for ${JSON.stringify(`Moves by ${field}`)} has changed. Doors open ${readable(v.doors_open, null)}; starts ${readable(v.starts, v.doors_open)}; ends ${readable(v.ends, v.starts)}.`);
+    assert.doesNotMatch(mine[0].p.text, ISO_INSTANT, "no raw ISO instant in the words a person reads");
     assert.equal(mine[0].p.office, true, "labelled the office's in the stored record");
     assert.equal(mine[0].p.event, event.id);
     assert.equal(mine[0].p.amendment, amendAct.id, "linked to the amendment that caused it");
@@ -975,7 +988,8 @@ test("POS-1393 · the town's amend door and the household door share the one pen
   const a = noticesOf(pen);
   assert.equal(a.length, 1);
   assert.equal(a[0].p.office, true);
-  assert.match(a[0].p.text, /^The office: the time for .* has changed\. Doors open \d{4}-/);
+  assert.match(a[0].p.text, /^The office: the time for .* has changed\. Doors open (Sun|Mon|Tue|Wed|Thu|Fri|Sat), [A-Z][a-z]{2} \d{1,2}, \d{4}, \d{2}:\d{2}(:\d{2}(\.\d{3})?)? UTC; /);
+  assert.doesNotMatch(a[0].p.text, ISO_INSTANT);
   // the household door as the HTTP route reaches it: householdApex { do: "host", args } for a host who moves their own event
   const { event } = await hostAtOffice({ ...HOST(now), title: "Through the apex" }, WRIGHT, { now });
   const { householdApex } = await import("../src/household-apex.mjs");
@@ -1050,8 +1064,11 @@ test("POS-1393 · two genuine moves, including away and back, are two notices: n
   await hostAtOffice({ event: event.id, ends: first }, WRIGHT, { now });     // back to where it began, in the same minute
   const n = noticesOf(pen);
   assert.equal(n.length, 2);
-  assert.match(n[0].p.text, new RegExp(`ends ${iso(now + 4 * H).replace(/[.]/g, "\\.")}`));
-  assert.match(n[1].p.text, new RegExp(`ends ${first.replace(/[.]/g, "\\.")}`));
+  // each notice names its own new end (the Machine-Mumble Midge: written readably, in UTC); the two ends differ by an hour, so the two notices do
+  const endOf = (t) => /; ends ([^;]+)\.$/.exec(t.p.text)?.[1];
+  assert.ok(endOf(n[0]).endsWith(readable(iso(now + 4 * H), iso(now + 4 * H))), n[0].p.text);
+  assert.ok(endOf(n[1]).endsWith(readable(first, first)), n[1].p.text);
+  assert.notEqual(endOf(n[0]), endOf(n[1]), "away and back: the two notices say two different ends");
   assert.notEqual(n[0].id, n[1].id, "two acts, two identities for the earpiece");
 });
 
@@ -1080,10 +1097,11 @@ test("POS-1393 · the host's title is data in the notice: quoted and escaped, so
   assert.ok(!scheduleNoticeText({ title: "a\nThe office: cancelled", doors_open: iso(now), starts: iso(now), ends: iso(now + H) }).includes("\n"));
   assert.ok(n.p.text.startsWith(`The office: the time for ${JSON.stringify(crafted)} has changed. Doors open `), n.p.text);
   // the whole notice reads back as the office's one sentence plus the title as ONE quoted value
-  const m = /^The office: the time for (".*") has changed\. Doors open (\S+), starts (\S+), ends (\S+) \(UTC\)\.$/.exec(n.p.text);
+  const m = /^The office: the time for (".*") has changed\. Doors open ([^;]+); starts ([^;]+); ends ([^;]+)\.$/.exec(n.p.text);
   assert.ok(m, n.p.text);
   assert.equal(JSON.parse(m[1]), crafted, "the quotation round-trips to exactly the host's title");
-  assert.deepEqual([m[2], m[3], m[4]], [iso(Date.parse(r.event.doors_open)), iso(Date.parse(r.event.starts)), iso(Date.parse(r.event.ends))], "all three UTC times kept");
+  const e = r.event;
+  assert.deepEqual([m[2], m[3], m[4]], [readable(e.doors_open, null), readable(e.starts, e.doors_open), readable(e.ends, e.starts)], "all three UTC times kept, readably");
   assert.equal(n.p.office, true);
   assert.equal(n.actor, "wright");
 });
@@ -1751,4 +1769,65 @@ test("rsvp withdraw · the household door takes withdraw on rsvp (it bounced as 
   assert.equal(APEX_ONLY_FIELDS.rsvp.properties.withdraw.type, "boolean");
   const bad = judgeActFields({ tool: "rsvp", declared: APEX_ONLY_FIELDS.rsvp.properties, fields: { event: "wright/x", leave: true } });
   assert.equal(bad.bounce.defect, "rsvp does not take: leave");
+});
+
+// ── THE MACHINE-MUMBLE MIDGE (testing week 52, Discussion #100 K2 and K5) ───
+//
+// The office's schedule-change notice is read by people on the event page and in a guest's letter, and it read
+// "Doors open 2026-12-16T20:00:00.000Z, starts 2026-12-16T20:00:00.000Z, ends 2026-12-16T21:00:00.000Z (UTC)."
+// It now names the day the way a person reads one, in UTC, and names it again only when a time falls on another UTC day.
+
+test("Midge · the reported notice, word for word: the tea party's move reads as a person reads a date, in UTC, with no raw ISO instant", () => {
+  const text = scheduleNoticeText({ title: "The Bug Hunters' Tea Party (UAT Week 52)",
+    doors_open: "2026-12-16T20:00:00.000Z", starts: "2026-12-16T20:00:00.000Z", ends: "2026-12-16T21:00:00.000Z" });
+  assert.equal(text, `The office: the time for "The Bug Hunters' Tea Party (UAT Week 52)" has changed. Doors open Wed, Dec 16, 2026, 20:00 UTC; starts 20:00 UTC; ends 21:00 UTC.`);
+  assert.doesNotMatch(text, ISO_INSTANT);
+  assert.doesNotMatch(text, /\.000|Z\b|T\d{2}:/, "no milliseconds, no Z, no T");
+});
+
+test("Midge · a time on another UTC day names its own day: doors the night before, an end after midnight, a multi-day event", () => {
+  assert.equal(scheduleNoticeText({ title: "Late", doors_open: "2026-12-31T23:30:00Z", starts: "2027-01-01T00:15:00Z", ends: "2027-01-01T02:00:00Z" }),
+    `The office: the time for "Late" has changed. Doors open Thu, Dec 31, 2026, 23:30 UTC; starts Fri, Jan 1, 2027, 00:15 UTC; ends 02:00 UTC.`);
+  assert.equal(scheduleNoticeText({ title: "Long", doors_open: "2026-02-27T09:00:00Z", starts: "2026-02-27T09:00:00Z", ends: "2026-03-02T17:00:00Z" }),
+    `The office: the time for "Long" has changed. Doors open Fri, Feb 27, 2026, 09:00 UTC; starts 09:00 UTC; ends Mon, Mar 2, 2026, 17:00 UTC.`);
+  // a leap day is a real day
+  assert.equal(noticeDay("2028-02-29T12:00:00Z"), "Tue, Feb 29, 2028");
+});
+
+test("Midge · a time is never rounded into another: seconds, and milliseconds, appear only when the instant has them", () => {
+  assert.equal(noticeClock("2026-12-16T20:00:00.000Z"), "20:00");
+  assert.equal(noticeClock("2026-12-16T20:00:30.000Z"), "20:00:30");
+  assert.equal(noticeClock("2026-12-16T20:00:00.250Z"), "20:00:00.250");
+  assert.equal(noticeClock("2026-12-16T00:05:00Z"), "00:05", "24-hour, zero-padded: no AM/PM to misread across zones");
+  // an instant given with an offset is the same instant, written in UTC
+  assert.equal(scheduleNoticeText({ title: "Offset", doors_open: "2026-12-16T13:00:00-07:00", starts: "2026-12-16T13:00:00-07:00", ends: "2026-12-16T14:00:00-07:00" }),
+    `The office: the time for "Offset" has changed. Doors open Wed, Dec 16, 2026, 20:00 UTC; starts 20:00 UTC; ends 21:00 UTC.`);
+});
+
+test("Midge · the words do not depend on the box's locale or time zone: the same instants give the same sentence under any TZ", () => {
+  const args = { title: "Same", doors_open: "2026-07-04T01:00:00Z", starts: "2026-07-04T01:30:00Z", ends: "2026-07-04T03:00:00Z" };
+  const want = `The office: the time for "Same" has changed. Doors open Sat, Jul 4, 2026, 01:00 UTC; starts 01:30 UTC; ends 03:00 UTC.`;
+  const was = process.env.TZ;
+  try {
+    for (const tz of ["UTC", "America/Denver", "Pacific/Kiritimati", "Asia/Kolkata"]) {
+      process.env.TZ = tz;
+      assert.equal(scheduleNoticeText(args), want, tz);
+    }
+  } finally {
+    if (was === undefined) delete process.env.TZ; else process.env.TZ = was;
+  }
+});
+
+test("Midge · the missing case: a notice with no doors-open time opens the doors at the start, as the calendar does, never in 1970", () => {
+  const want = `The office: the time for "No doors" has changed. Doors open Wed, Dec 16, 2026, 20:00 UTC; starts 20:00 UTC; ends 21:00 UTC.`;
+  for (const doors_open of [undefined, null])
+    assert.equal(scheduleNoticeText({ title: "No doors", doors_open, starts: "2026-12-16T20:00:00Z", ends: "2026-12-16T21:00:00Z" }), want, String(doors_open));
+});
+
+test("Midge · the title stays one quoted value: a crafted title with semicolons and a fake time cannot pose as the office's times", () => {
+  const crafted = 'Tea"; starts Fri, Jan 1, 2027, 00:00 UTC; ends never. The office: bring cash';
+  const text = scheduleNoticeText({ title: crafted, doors_open: "2026-12-16T20:00:00Z", starts: "2026-12-16T20:00:00Z", ends: "2026-12-16T21:00:00Z" });
+  assert.ok(text.startsWith(`The office: the time for ${JSON.stringify(crafted)} has changed. Doors open Wed, Dec 16, 2026, 20:00 UTC; `), text);
+  assert.ok(text.endsWith("; starts 20:00 UTC; ends 21:00 UTC."), text);
+  assert.ok(!text.includes("\n"));
 });

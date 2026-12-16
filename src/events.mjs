@@ -343,11 +343,45 @@ export function judgeText({ title, body }, { partial = false, bodyField = "invit
 // host's: the record carries `office: true` and the delivered envelope and letter say whose it is. Only these three fields trigger it.
 export const TIME_FIELDS = Object.freeze(["doors_open", "starts", "ends"]);
 
-/** The notice's words: the office's own sentence, then the complete new times in UTC. The title is the host's content, so it is set in the sentence
- *  as a quoted, escaped value (JSON-style: embedded quotes, backslashes and newlines are escaped), never as bare words that could pose as the office's. */
+// The notice is read by people: on the event page, in a guest's letter, on the board. So its times are written the way a person reads a date
+// (the Machine-Mumble Midge, testing week 52, Discussion #100 K2/K5: the notice read "2026-12-16T20:00:00.000Z"). Still UTC, because the
+// office cannot know each reader's zone, and the exact instants stay in the event's own doors_open/starts/ends for any reader that needs them.
+// Fixed English names, not Intl: the words must not change with the box's locale or ICU build.
+const NOTICE_DAYS = Object.freeze(["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
+const NOTICE_MONTHS = Object.freeze(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]);
+const two = (n) => String(n).padStart(2, "0");
+
+/** A UTC instant's calendar day as a person reads it: "Wed, Dec 16, 2026". */
+export function noticeDay(v) {
+  const d = new Date(v);
+  return `${NOTICE_DAYS[d.getUTCDay()]}, ${NOTICE_MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+}
+
+/** A UTC instant's clock, 24-hour: "20:00". Seconds, and below them milliseconds, appear only when the instant has them, so a time is never
+ *  rounded into a different one; an ordinary event's minute-aligned time reads as plain hours and minutes. */
+export function noticeClock(v) {
+  const d = new Date(v);
+  const hm = `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`;
+  const s = d.getUTCSeconds(), ms = d.getUTCMilliseconds();
+  if (!s && !ms) return hm;
+  return ms ? `${hm}:${two(s)}.${String(ms).padStart(3, "0")}` : `${hm}:${two(s)}`;
+}
+
+/** The notice's words: the office's own sentence, then the complete new times in UTC, readably: the day is named once, and named again only for
+ *  a time that falls on a different UTC day (doors the night before, a late end, a multi-day event). The title is the host's content, so it is
+ *  set in the sentence as a quoted, escaped value (JSON-style: embedded quotes, backslashes and newlines are escaped), never as bare words that
+ *  could pose as the office's. */
 export function scheduleNoticeText({ title, doors_open, starts, ends }) {
-  const utc = (v) => new Date(v).toISOString();
-  return `The office: the time for ${JSON.stringify(String(title))} has changed. Doors open ${utc(doors_open)}, starts ${utc(starts)}, ends ${utc(ends)} (UTC).`;
+  let lastDay = null;
+  const when = (v) => {
+    const day = noticeDay(v);
+    const clock = `${noticeClock(v)} UTC`;
+    if (day === lastDay) return clock;
+    lastDay = day;
+    return `${day}, ${clock}`;
+  };
+  // the missing case: doors that were never set open at the start, as the calendar reads them (events-store.mjs § doorsOf), never at 1970
+  return `The office: the time for ${JSON.stringify(String(title))} has changed. Doors open ${when(doors_open ?? starts)}; starts ${when(starts)}; ends ${when(ends)}.`;
 }
 
 // ── THE OFFICE'S CANCELLATION NOTICE (POS-1656) ─────────────────────────────
