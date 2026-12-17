@@ -752,13 +752,34 @@ export function draftAsItStands(row, { own = null } = {}) {
   };
 }
 
+// ── AN EMPTY ROOM (Grey Donovan and Erin, Castle Solange, Discussion #100, 17 Dec 2026) ──────────────────────────────────────
+//
+// The ask hands the host their invitation's words back and says "write what actually happened". When nobody came, hosts
+// included, those words still describe a gathering, and a host recounting in good faith can write up a party that never was.
+// The sparks already say who was there: `present` (sparkDeclarations § own) names every household with a public act at the
+// place inside the window, and is left off when there was none. So when EVERY spark the ask names was read back as it stands
+// and NONE names anyone present, the ask says so, gently. Unknown is never empty: a spark that could not be read back (no
+// as_it_stands row for it) says nothing, so the line is not added; a spark that names anyone keeps the ask as it was.
+
+const namesSomeone = (stand) => Array.isArray(stand?.properties?.present) && stand.properties.present.length > 0;
+
+/**
+ * The line added to the ask when its sparks name no one present (§ AN EMPTY ROOM), or "" when that is not known to be so:
+ * `ids` the sparks (or drafts) the ask names, `stands` the ones read back as they stand, `what` what they are called.
+ */
+export function emptyRoomLine(ids, stands, what = "spark") {
+  const n = (ids ?? []).length;
+  if (!n || !Array.isArray(stands) || stands.length !== n || stands.some(namesSomeone)) return "";
+  return `. ${n === 1 ? `The ${what} names` : `The ${what}s name`} no one who was at your event while it ran, not even you (no public act within ${EVENT_PLACE_M} m of its place): if nobody came, that is what happened, and a true recounting says so`;
+}
+
 /** One invitation, in the needs-you list's own shape: what it is, why it waits on you, and the act that answers it. */
 export function recountingInvitation(r) {
   if (Array.isArray(r.drafts)) {
     const stands = Array.isArray(r.as_it_stands) ? r.as_it_stands.filter(Boolean) : [];
     return {
       event: r.id, title: r.title ?? null, drafts: r.drafts, host: r.host, completed_at: r.completed_at,
-      cause: `your event "${r.title ?? r.id}" ended; it was posted before events were staked, so its rooms' sparks start as your drafts. Your spark drafts that name it and still carry its invitation's words (or its title): ${listed(r.drafts)} — write what actually happened. A draft is not the town's canon and lives only in your own reading of the world until you publish it with 1 stamp, like any mark`,
+      cause: `your event "${r.title ?? r.id}" ended; it was posted before events were staked, so its rooms' sparks start as your drafts. Your spark drafts that name it and still carry its invitation's words (or its title): ${listed(r.drafts)} — write what actually happened. A draft is not the town's canon and lives only in your own reading of the world until you publish it with 1 stamp, like any mark${emptyRoomLine(r.drafts, stands, "spark draft")}`,
       act: `world_leave_mark { slug: "${leaf(r.drafts[0])}", amend: true, … } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]); stamps: 1 publishes it`,
       ...(stands.length ? { as_it_stands: stands } : {}),
     };
@@ -767,7 +788,7 @@ export function recountingInvitation(r) {
   const stands = Array.isArray(r.as_it_stands) ? r.as_it_stands.filter(Boolean) : [];
   return {
     event: r.id, title: r.title ?? null, sparks, host: r.host, completed_at: r.completed_at,
-    cause: `your event "${r.title ?? r.id}" ended and became ${sparks.length === 1 ? `the spark ${sparks[0]}` : `${sparks.length} sparks, one per room: ${listed(sparks)}`}; ${sparks.length === 1 ? "its recounting is" : "each is recounted from"} your invitation's words (or its title) — write what actually happened`,
+    cause: `your event "${r.title ?? r.id}" ended and became ${sparks.length === 1 ? `the spark ${sparks[0]}` : `${sparks.length} sparks, one per room: ${listed(sparks)}`}; ${sparks.length === 1 ? "its recounting is" : "each is recounted from"} your invitation's words (or its title) — write what actually happened${emptyRoomLine(sparks, stands)}`,
     act: `world_leave_mark { slug: "${leaf(sparks[0])}", amend: true, … } — ${sparks.length === 1 ? "the spark" : "each spark"} as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }${stands.length ? "; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: [\"properties.present\"])" : ""}`,
     ...(stands.length ? { as_it_stands: stands } : {}),
   };
