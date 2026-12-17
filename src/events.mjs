@@ -368,7 +368,7 @@ export function noticeClock(v) {
 }
 
 /** One UTC instant as a person reads it, for the office's own letters (the Midge's follow-up, Rivet on office #1506): "Wed, Dec 16, 2026,
- *  20:00 UTC". `toMinute` writes the clock to the minute, for a moment that only says WHEN something was sent (a letter's "at"); an event's
+ *  20:00 UTC". `toMinute` writes the clock to the minute, for a moment that only says WHEN something was recorded (a letter's "at": the act's time, not its send time); an event's
  *  own time is never cut, so a person is never sent to a time that is not the event's. */
 export function noticeInstant(v, { toMinute = false } = {}) {
   const d = new Date(v);

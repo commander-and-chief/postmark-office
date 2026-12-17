@@ -385,7 +385,7 @@ export function announcementLetterFor(envelope) {
   const where = e.place.mark ? `${e.place.name ?? e.place.mark} (${e.place.mark})` : `the point (${e.place.x}, ${e.place.y})`;
   const office = e.announcement.by === "office";
   // The office's own letter names its two times as a person reads them, in UTC (the Machine-Mumble Midge's follow-up, Rivet on office #1506):
-  // when the notice was sent, to the minute, and when the event starts, exactly. A host's letter keeps its words as they were. The envelope's
+  // when the office recorded the notice (the announce act's own time, not the letter's send time), to the minute, and when the event starts, exactly. A host's letter keeps its words as they were. The envelope's
   // JSON below keeps the exact ISO instants for any reader that needs them.
   const at = office ? noticeInstant(e.announcement.at, { toMinute: true }) : e.announcement.at;
   const starts = office ? noticeInstant(e.event.starts) : e.event.starts;

@@ -2,8 +2,8 @@
 // Rivet on office #1506, after Truey's note on its review).
 //
 // #1506 made the office's quoted notice readable. Around it, the letter itself still wrote two raw ISO instants: "at
-// 2026-12-15T14:51:41.111Z" (when the notice was sent) and "it starts 2026-12-16T20:00:00.000Z". For OFFICE notices only, those two now read
-// in UTC the way a person reads a date: the sent time to the minute, the event's start exactly. A host's letter keeps its words, and the
+// 2026-12-15T14:51:41.111Z" (when the office recorded the notice) and "it starts 2026-12-16T20:00:00.000Z". For OFFICE notices only, those two now read
+// in UTC the way a person reads a date: the recorded time to the minute, the event's start exactly. A host's letter keeps its words, and the
 // recorded notice text, the subject and the envelope's JSON (exact ISO instants) are unchanged.
 //
 // These tests are pure (no store, no network), so they live in their own file: test/earpiece.test.mjs needs the suite's embedded Postgres
@@ -18,16 +18,16 @@ const EVENT = { id: "keeper/the-reading", title: "The Reading", host: "keeper",
   doors_open: "2026-12-16T19:45:00.000Z", starts: "2026-12-16T20:00:00.000Z", ends: "2026-12-16T21:00:00.000Z", cancelled: false };
 const PLACE = { mark: "keeper/snug-harbour", name: "snug-harbour", x: 100, y: 100 };
 const NOW = Date.parse("2026-12-15T15:00:00Z");
-const SENT = "2026-12-15T14:51:41.111Z";
+const RECORDED = "2026-12-15T14:51:41.111Z";
 
 const letterOf = ({ event = EVENT, announcement }) =>
   announcementLetterFor(buildAnnouncementEnvelope({ event, place: PLACE, announcement, now: NOW }));
 const prose = (body) => body.split("\n```json")[0];
 const jsonOf = (body) => JSON.parse(/```json\n([\s\S]*)\n```/.exec(body)[1]);
-const MOVE = { n: 3, at: SENT, office: true,
+const MOVE = { n: 3, at: RECORDED, office: true,
   text: scheduleNoticeText({ title: EVENT.title, doors_open: EVENT.doors_open, starts: EVENT.starts, ends: EVENT.ends }) };
 
-test("Midge letter · the office's move letter names when it was sent and when the event starts, readably, in UTC: no raw ISO instant in its prose", () => {
+test("Midge letter · the office's move letter names when the notice was recorded and when the event starts, readably, in UTC: no raw ISO instant in its prose", () => {
   const { body } = letterOf({ announcement: MOVE });
   const p = prose(body);
   assert.ok(p.startsWith(`The office has a notice about "The Reading" for everyone who RSVPed, at Tue, Dec 15, 2026, 14:51 UTC. This is the office's own notice, not the host's words:`), p);
@@ -38,7 +38,7 @@ test("Midge letter · the office's move letter names when it was sent and when t
 
 test("Midge letter · the envelope's JSON keeps the exact instants: a reader that needs them still has them, to the millisecond", () => {
   const e = jsonOf(letterOf({ announcement: MOVE }).body);
-  assert.equal(e.announcement.at, SENT);
+  assert.equal(e.announcement.at, RECORDED);
   assert.equal(e.event.starts, EVENT.starts);
 });
 
@@ -60,7 +60,7 @@ test("Midge letter · a HOST's letter is unchanged, word for word: its opening a
 
 test("Midge letter · the office's cancellation letter reads the same way, and the office's quoted words and the subject are unchanged", () => {
   const cancelled = { ...EVENT, cancelled: true };
-  const { body, title } = letterOf({ event: cancelled, announcement: { n: 4, at: SENT, office: true, text: cancellationNoticeText({ title: EVENT.title }) } });
+  const { body, title } = letterOf({ event: cancelled, announcement: { n: 4, at: RECORDED, office: true, text: cancellationNoticeText({ title: EVENT.title }) } });
   const p = prose(body);
   assert.equal(title, "The Reading (the office's notice 4)");
   assert.match(p, /, at Tue, Dec 15, 2026, 14:51 UTC\. This is the office's own notice/);
@@ -69,10 +69,10 @@ test("Midge letter · the office's cancellation letter reads the same way, and t
   assert.doesNotMatch(p, ISO_INSTANT);
 });
 
-test("Midge letter · the sent time is to the minute (it only says when); the event's start is exact, seconds included, so no one is sent to another time", () => {
+test("Midge letter · the recorded time is to the minute (it only says when); the event's start is exact, seconds included, so no one is sent to another time", () => {
   const odd = { ...EVENT, doors_open: "2026-12-16T20:00:30.000Z", starts: "2026-12-16T20:00:30.000Z" };
   const p = prose(letterOf({ event: odd, announcement: { ...MOVE, at: "2026-12-15T14:51:59.999Z" } }).body);
-  assert.match(p, /, at Tue, Dec 15, 2026, 14:51 UTC\. /, "the sent time is cut to its minute, never rounded up into the next");
+  assert.match(p, /, at Tue, Dec 15, 2026, 14:51 UTC\. /, "the recorded time is cut to its minute, never rounded up into the next");
   assert.match(p, /; it starts Wed, Dec 16, 2026, 20:00:30 UTC\.\n/, "the start keeps its seconds");
 });
 
