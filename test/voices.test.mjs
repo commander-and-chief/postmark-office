@@ -394,6 +394,8 @@ test("a restart does not send the household back to list order", async () => {
 
 test("world_say's description carries the window, the linger, the disclosure, and the reading law", () => {
   const tool = WORLD_TOOLS.find(({ name }) => name === "world_say");
+  const sinceRow = tool.inputSchema.properties.since.description.split(/(?<=\.)\s+/)[0];
+  assert.match(sinceRow, /^Pass the `latest` stamp from your previous reply.*heard: true.*context: true/);
   for (const copy of [tool.description, tool.inputSchema.properties.since.description]) {
     assert.match(copy, /heard: true.*also appear in.*voices/);
     assert.match(copy, /earlier parents.*context: true/);
