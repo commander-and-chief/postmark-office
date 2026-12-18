@@ -42,6 +42,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { threadId } from "node:worker_threads";
 import { leaseStart } from "./read-timing.mjs"; // POS-1064/b: each pen lease's acquire wait and held time, under the request that took it (measurement only)
+import { penCaller, penCallerLabel, penLabelBase } from "./pen-caller-labels.mjs"; // POS-1697: each pen borrow's fixed caller name
 
 export const ACQUIRE_MS_DEFAULT = 10_000;
 export const IDLE_TX_MS_DEFAULT = 30_000;
@@ -235,8 +236,13 @@ export function refuseNested(asked) {
  *
  * The mark is closed in `finally`, so work fn started and did not await does
  * not count as holding once the connection is back.
+ *
+ * `caller` (POS-1697) is the borrower's fixed name from pen-caller-labels.mjs §
+ * PEN_CALLERS: the connection carries it in `application_name` from before fn
+ * runs (so before its BEGIN, and before it can sit idle in a transaction) until
+ * it is given back (§ labelPenClient).
  */
-export async function onPenClient(pool, by, fn) {
+export async function onPenClient(pool, by, fn, { caller = null } = {}) {
   refuseNested(by);
   const lease = leaseStart();   // POS-1064/b: timing only; inert outside a request, and it never changes what follows
   let client;
@@ -249,12 +255,100 @@ export async function onPenClient(pool, by, fn) {
     console.error(`[store-pool pen] a held connection failed (${by}): ${String(e?.message ?? e).slice(0, 200)}`);
   };
   client.on?.("error", heard); // a test's stub client may be a plain object with query and release
+  const label = labelPenClient(pool, client, caller);
   try {
+    await label.named;
     return await holding.run(mark, () => fn(client, () => { discard = true; }));
   } finally {
     mark.open = false;
+    if (!(await label.unnamed(discard))) discard = true;
     client.removeListener?.("error", heard);
     client.release(discard ? true : undefined);
     lease.released();
   }
+}
+
+// ── WHOSE CONNECTION THIS IS, BY A FIXED NAME (POS-1697) ─────────────────────
+//
+// Every physical borrow from the pen pool says its caller in `application_name`
+// (pen-caller-labels.mjs) for as long as it is out. The label is a SESSION
+// setting, set as the borrow's first statement, before any BEGIN: a
+// transaction-local one would arrive only after the BEGIN's answer, and a
+// transaction can sit idle in that gap with no name. Being a session setting,
+// it would outlive the borrow, so it is set back to the pool's own prefix as the
+// borrow's last statement, after the borrower's COMMIT or ROLLBACK. Each
+// connection carries only its own borrower's name, so two borrowers at once
+// cannot exchange them. A connection whose name cannot be set back for certain
+// (the reset failed, or the borrower already said not to trust it) is discarded,
+// never handed to the next borrower still wearing this one's name; the
+// borrower's own result or error is what the caller gets either way.
+const NAME_SQL = "SELECT set_config('application_name', $1, false)";
+
+/**
+ * Name `client`, just taken from `pool`, as `caller`'s. → `{ named, unnamed(distrusted) }`: `named` settles once the label is set
+ * (it rejects, and the client must be discarded, if it could not be); `unnamed(distrusted)` sets the pool's prefix back and resolves
+ * true, or resolves false (never rejects) when the client must be discarded: `distrusted` already, its label never set, or the reset
+ * failed.
+ */
+export function labelPenClient(pool, client, caller) {
+  const base = penLabelBase(pool);
+  let set = false;
+  const named = Promise.resolve().then(() => client.query(NAME_SQL, [penCallerLabel(base, caller)])).then(() => { set = true; });
+  named.catch(() => {});
+  return {
+    named,
+    async unnamed(distrusted) {
+      if (distrusted || !set) return false;
+      try { await client.query(NAME_SQL, [base]); return true; } catch { return false; }
+    },
+  };
+}
+
+/**
+ * A pen-pool connection outside any held chain or transaction (the session advisory lock's, world2-pen.mjs § penLockConnection; the
+ * household-key resolver's, § labelledQueryable), named as `caller`'s until it is given back. → the client, whose `release(broken)`
+ * sets its name back and gives it back, discarding it when `broken` or when the name cannot be set back. Its `release` resolves once
+ * the client is back; it never rejects.
+ */
+export async function penBorrowNamed(pool, caller) {
+  const client = await acquire(pool, "pen");
+  const giveBack = client.release;
+  let broken = false;
+  const heard = (e) => {
+    broken = true;
+    console.error(`[store-pool pen] a borrowed connection failed (${penCaller(caller)}): ${String(e?.message ?? e).slice(0, 200)}`);
+  };
+  client.on?.("error", heard);
+  const label = labelPenClient(pool, client, caller);
+  const back = async (discard) => {
+    const kept = await label.unnamed(discard || broken);
+    client.removeListener?.("error", heard);
+    giveBack.call(client, kept ? undefined : true);
+  };
+  try { await label.named; }
+  catch (e) { await back(true); throw e; }
+  let gone = null;
+  client.release = (b) => (gone ??= back(!!b));
+  return client;
+}
+
+/**
+ * A queryable over `pool` whose every query is its own named borrow (§ penBorrowNamed), given back when the query settles. ONE per
+ * (pool, caller), so a reader that caches by its queryable (household-deriver.mjs § copyVia, the household-key resolver) keeps one
+ * cache per pool, exactly as it did over the pool itself, and asks the store as often as it did.
+ */
+const queryables = new WeakMap();
+export function labelledQueryable(pool, caller) {
+  let byCaller = queryables.get(pool);
+  if (!byCaller) queryables.set(pool, (byCaller = new Map()));
+  let q = byCaller.get(caller);
+  if (!q) {
+    q = { async query(...args) {
+      const c = await penBorrowNamed(pool, caller);
+      let broken = false;
+      try { return await c.query(...args); } catch (e) { broken = isStoreUnreachable(e); throw e; } finally { await c.release(broken); }
+    } };
+    byCaller.set(caller, q);
+  }
+  return q;
 }

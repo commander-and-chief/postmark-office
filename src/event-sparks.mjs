@@ -19,6 +19,7 @@
 // conversation": it is unavailable, and nothing falls back to the radius on its account.
 
 import { spawnSync } from "node:child_process";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { fileURLToPath } from "node:url";
 import { frozenEventRooms, writeEventMembership, frameFlagOf, durableLanded, archivedRoomRows, archivedRoomView, composeProbe } from "./durable-rooms.mjs"; // POS-1203: an ended event's rooms, fixed to its own window
 import { faultLogged } from "./fault-words.mjs"; // the log's own reader of an error (POS-1203: a failed freeze is logged and never throws)
@@ -212,7 +213,7 @@ export async function freezeEventRooms(row, collect, { env = process.env, source
   const m = collect?.membership;
   if (!m) return { froze: false, why: "nothing to fix (not ended, already fixed, or its rooms cannot be told)" };
   try {
-    const pen = await import("./world2-pen.mjs");
+    const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
     const rooms = m.rooms.map(({ frame, frame_flag, ...header }) => ({ id: header.id, header, frame, frame_flag, says: m.members.find((x) => x.id === header.id)?.says ?? [] }));
     const out = await pen.officeWrite((client) => writeEventMembership(client, {
       eventId: row.id, window: m.window, unplaced: m.unplaced, source, rooms,
@@ -841,7 +842,7 @@ export async function draftRecountingsVia(events, draftsOf, { own = null } = {})
  * RECOUNTINGS_AWAITING_MAX events.
  */
 export async function recountingsAwaitingAtOffice(handles, { env = process.env } = {}) {
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const list = [...(handles ?? [])].map(String);
   if (!list.length) return [];
   // the spark class's own property names, so a spark handed back carries only what the door takes; unreadable law: the
@@ -993,7 +994,7 @@ export const NAMED_ANCHORS_SQL = "SELECT slug, status, geometry, data FROM marks
  * snapshot, bounded by Postgres; composes after it; declares through the World's provider when the evidence is whole. Read-only.
  */
 export async function prepareCompletion(row, { now = Date.now(), edges = [], env = process.env, roomsPlace = undefined } = {}) {
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const prep = await import("./keep-preparation.mjs");
   let inputs = null, fence = null;
   await pen.officeRead(async (client) => {
@@ -1023,7 +1024,7 @@ export async function preparedStale(row, preparation, { env = process.env } = {}
   const prep = await import("./keep-preparation.mjs");
   if (preparation?.kind !== "event-completion-preparation" || preparation?.v !== 1 || preparation.event !== row?.id) return "it is not this event's preparation";
   if (preparation.row !== prep.digestOf(row)) return "the event's own record changed since it was prepared";
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   return pen.officeRead(async (client) => { await client.query(prep.SNAPSHOT_SQL); return prep.fenceMoved(client, preparation.fence); },
     { env, by: "preparedStale", statementTimeoutMs: prep.PREP_STATEMENT_TIMEOUT_MS });
 }
@@ -1061,7 +1062,7 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
     if (told === "red" || (told !== "verified" && ledgerArrivalRed(clone, { registry })))
       return { error: { code: 409, reason: "ledger-red", defect: "the stamp ledger is red (the town's verifier names the line in the journal), so no completion signs onto it",
         hint: "nothing was written; the mint refuses it too — the next tick asks again once the ledger is green" } };
-    const pen = await import("./world2-pen.mjs");
+    const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
     const store = await import("./events-store.mjs");
     const journal = await import("./world-journal.mjs");
     const { stakeGuard } = await import("./mark-stake-lock.mjs");
@@ -1195,7 +1196,7 @@ async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, 
   // the event's instant, never this tick's clock; none configured, none made. Here, at the boundary every caller passes.
   if (!Number.isFinite(draftsFrom)) return held("free events' drafts are unconfigured (no cutoff is set): held, not found ineligible");
   if (!(Date.parse(row.ends) > draftsFrom)) return held(`it ended at or before the free events' cutoff (${new Date(draftsFrom).toISOString()}): no drafts are made for it`);
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const store = await import("./events-store.mjs");
   const journal = await import("./world-journal.mjs");
   const read = {};   // POS-1327, as completeEvent does
