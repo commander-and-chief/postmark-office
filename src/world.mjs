@@ -18,6 +18,7 @@
 // tier 1) so two households do not queue behind one working tree.
 
 import { wholeNumber } from "./whole-number.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { pageAsked, holdByLimit } from "./page-rows.mjs"; // POS-732: the portfolio's five lists, paged in step and held
 import { worldFreezeBounce } from "./freeze.mjs";
 import { STARTER_SLOTS, starterHint } from "./entity-predicates.mjs"; // WLD-83: the describe card's starter set
@@ -2110,7 +2111,7 @@ export async function actsHaveNonce() {
   if (_actsNonce && (_actsNonce.kept || t - _actsNonce.at < 60_000)) return _actsNonce.kept;
   let kept = false;
   try {
-    const { officeRead } = await import("./world2-pen.mjs");
+    const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.world);
     kept = await officeRead(async (c) => (await c.query(ACTS_NONCE_PROBE)).rows[0]?.kept === true);
   } catch { kept = false; }
   _actsNonce = { at: t, kept };
@@ -2129,7 +2130,7 @@ export function __forgetActsNonce() { _actsNonce = null; }
  */
 export async function spentSayNonce(handle, nonce, sinceMs) {
   if (!(await actsHaveNonce())) return null;
-  const { officeRead } = await import("./world2-pen.mjs");
+  const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.world);
   const rows = await officeRead(async (c) => (await c.query(
     "SELECT at FROM acts WHERE actor = $1 AND action = $2 AND nonce = $3 AND at >= $4 ORDER BY id LIMIT 1",
     [handle, "say", nonce, new Date(sinceMs).toISOString()])).rows);
@@ -5982,7 +5983,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
         if (dropRefId(payload.dropped) == null) check = dropProvenanceCheck(claim, null);
         else {
           try {
-            const { officeRead } = await import("./world2-pen.mjs");
+            const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.world);
             check = await officeRead((c) => dropRefusalOf((sql, params) => c.query(sql, params), claim), { by: "candy-door" });
           } catch (e) {
             throw bounce(503, "the set-down this candy names could not be checked",
