@@ -350,7 +350,8 @@ export async function penBorrowNamed(pool, caller) {
 /**
  * A queryable over `pool` whose every query is its own named borrow (§ penBorrowNamed), given back when the query settles. ONE per
  * (pool, caller), so a reader that caches by its queryable (household-deriver.mjs § copyVia, the household-key resolver) keeps one
- * cache per pool, exactly as it did over the pool itself, and asks the store as often as it did.
+ * cache per pool, exactly as it did over the pool itself, and asks the store as often as it did. A query that fails, for ANY reason,
+ * discards its connection, as `pool.query` did (pg-pool § query: `client.release(err)`), and its own error is what the caller gets.
  */
 const queryables = new WeakMap();
 export function labelledQueryable(pool, caller) {
@@ -361,7 +362,7 @@ export function labelledQueryable(pool, caller) {
     q = { async query(...args) {
       const c = await penBorrowNamed(pool, caller);
       let broken = false;
-      try { return await c.query(...args); } catch (e) { broken = isStoreUnreachable(e); throw e; } finally { await c.release(broken); }
+      try { return await c.query(...args); } catch (e) { broken = true; throw e; } finally { await c.release(broken); }
     } };
     byCaller.set(caller, q);
   }

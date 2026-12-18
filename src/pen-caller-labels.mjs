@@ -18,7 +18,7 @@
 
 const TOKEN = /^[a-z][a-z0-9-]{0,23}$/;
 
-/** The callers, one per module or provider family that borrows from the pen pool. Values are what the label carries. */
+/** The callers, one per module, provider family or tool that borrows from the pen pool. Values are what the label carries. */
 export const PEN_CALLERS = Object.freeze({
   actNonce: "act-nonce",
   ballots: "ballots",
@@ -59,6 +59,19 @@ export const PEN_CALLERS = Object.freeze({
   worldHold: "world-hold",
   worldStake: "world-stake",
   worldUnits: "world-units",
+  // The production callers outside src/, each its own process: the deploy passes on their timers, the box tools and the operator
+  // tools. Each names itself, so a session one of them holds is not one of eleven `unnamed`s.
+  welcomePass: "welcome-pass",
+  eventSparksPass: "event-sparks-pass",
+  stampMintRun: "stamp-mint-run",
+  stampLinesTool: "stamp-lines-tool",
+  stampMintParity: "stamp-mint-parity",
+  questSnapshotRun: "quest-snapshot-run",
+  ballotsBackfill: "ballots-backfill",
+  bugStagePlan: "bug-stage-plan",
+  convertIdeaMarks: "convert-idea-marks",
+  postAwardPlan: "post-award-plan",
+  questPayPlan: "quest-pay-plan",
 });
 
 /** What a borrow that names no caller carries: the compatibility default, said as such. */

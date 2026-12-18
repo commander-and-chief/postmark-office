@@ -23,7 +23,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -206,6 +206,10 @@ test("1d′ · HANDED STRAIGHT ON: a borrower already waiting gets the client an
     const onIt = p.log.filter((e) => e.pid === pidA);
     const handOn = onIt.findIndex((e) => e.sql === NAME_SQL && e.params[0] === `${p.base}:notes`);
     assert.ok(handOn > 0, "the waiter named it");
+    const commitA = onIt.findIndex((e) => e.sql === "COMMIT");
+    assert.ok(commitA >= 0 && commitA < handOn, "the first borrower committed before the hand-on");
+    assert.equal(onIt[commitA].app, `${p.base}:events`, "and committed under its own name");
+    assert.equal(handOn, commitA + 1, `the FIRST statement on the client after that COMMIT is the waiter's own name: ${onIt.map((e) => e.sql === NAME_SQL ? `name ${e.params[0]}` : e.sql.slice(0, 20)).join(" | ")}`);
     assert.ok(onIt.slice(handOn + 1).every((e) => e.app !== `${p.base}:events`), "nothing ran on it under the last borrower's name after the hand-on");
     assert.equal(onIt.at(-1).sql, NAME_SQL, "and with nobody waiting after it, its last statement set the pool's name back");
     assert.equal((await seen(pidA)).app, p.base, "so it idles as the pool's");
@@ -270,6 +274,11 @@ test("1f · THE RESOLVER ROAD: the household-key reads are `session-keys` borrow
     await writer.officeWrite(async (c) => c.query("SELECT 1"), { household: "pen-caller-labels-house" });
     assert.equal(p.log.filter((e) => e.app === `${p.base}:session-keys` && e.sql !== NAME_SQL).length, 0,
       `the registry is not asked again: one cache per pool, as before (first write asked ${asked} statements)`);
+    // a resolver statement that fails is its connection's end, as it was over pool.query: never reset and handed on
+    const pid = await pen.officeRead(async (c) => c.processID);
+    await assert.rejects(labelledQueryable(p.pool, PEN_CALLERS.sessionKeys).query("SELECT 1/0"), /division by zero/);
+    assert.equal(p.pool.totalCount, 0, "the client that ran it left the pool");
+    assert.notEqual(await pen.officeRead(async (c) => c.processID), pid);
   } finally { __clearHouseCache(); await p.done(); }
 });
 
@@ -394,9 +403,14 @@ test("2g · labelledQueryable (the resolver's): one per pool and caller, each qu
   await q.query("SELECT 1");
   assert.deepEqual(d.log, ["connect", `name ${BASE}:session-keys`, "SELECT 1", `name ${BASE}`, "release"]);
 
-  const sqlErr = strictPool({ fail: (t) => t === "SELECT 1" });
-  await assert.rejects(labelledQueryable(sqlErr.pool, PEN_CALLERS.sessionKeys).query("SELECT 1"), /the double refused/);
-  assert.deepEqual(sqlErr.log.slice(-2), [`name ${BASE}`, "release"], "a statement's own error: set back and kept");
+  // a statement's own error discards the connection, as the resolver's old `pool.query` did, with or without a borrower waiting
+  for (const waitingCount of [0, 1]) {
+    const sqlErr = strictPool({ fail: (t) => t === "SELECT 1" });
+    sqlErr.pool.waitingCount = waitingCount;
+    await assert.rejects(labelledQueryable(sqlErr.pool, PEN_CALLERS.sessionKeys).query("SELECT 1"), /the double refused: SELECT 1/, "its own error");
+    assert.deepEqual(sqlErr.log, ["connect", `name ${BASE}:session-keys`, "SELECT 1", "release(discard)"],
+      `a statement's own error: discarded, never reset and kept or handed on (waiting ${waitingCount})`);
+  }
 
   const gone = strictPool({ fail: (t) => t === "SELECT 1", lost: true });
   await assert.rejects(labelledQueryable(gone.pool, PEN_CALLERS.sessionKeys).query("SELECT 1"), /Connection terminated/);
@@ -453,35 +467,61 @@ test("3 · the catalog: short lowercase ASCII tokens, `unnamed` for anything els
 
 // ── 4. THE INVENTORY ─────────────────────────────────────────────────────────
 
+// Each borrower, by its path from the repository root, and the one name it borrows as.
 const BOUND = {
-  "act-nonce.mjs": "actNonce", "ballots-store.mjs": "ballots", "creature-tick.mjs": "creatureTick", "creatures.mjs": "creatures",
-  "durable-keep.mjs": "durableKeep", "earpiece-store.mjs": "earpiece", "encounter-verbs.mjs": "encounter", "event-pins.mjs": "eventPins",
-  "event-sparks.mjs": "eventSparks", "events-store.mjs": "events", "fund-holder.mjs": "fundHolder", "household-activity.mjs": "householdActivity",
-  "household-posts.mjs": "householdPosts", "household-stakes.mjs": "householdStakes", "idea-store.mjs": "ideas", "invite-hold-store.mjs": "inviteHold",
-  "last-active.mjs": "lastActive", "letter-notes.mjs": "letterNotes", "mail-blocks.mjs": "mailBlocks", "month-close.mjs": "monthClose",
-  "note-store.mjs": "notes", "parcel-room.mjs": "parcelRoom", "post-stake.mjs": "postStake", "refusal-log.mjs": "refusalLog",
-  "report-store.mjs": "reports", "save-emissions.mjs": "saveEmissions", "set-pieces.mjs": "setPieces", "stamp-lines.mjs": "stampLines",
-  "town-index-store.mjs": "townIndex", "town-posts.mjs": "townPosts", "unread-store.mjs": "unread", "world-hold.mjs": "worldHold",
-  "world-stake.mjs": "worldStake", "world-units.mjs": "worldUnits", "world.mjs": "world", "world2-guards.mjs": "guards",
+  "src/act-nonce.mjs": "actNonce", "src/ballots-store.mjs": "ballots", "src/creature-tick.mjs": "creatureTick", "src/creatures.mjs": "creatures",
+  "src/durable-keep.mjs": "durableKeep", "src/earpiece-store.mjs": "earpiece", "src/encounter-verbs.mjs": "encounter", "src/event-pins.mjs": "eventPins",
+  "src/event-sparks.mjs": "eventSparks", "src/events-store.mjs": "events", "src/fund-holder.mjs": "fundHolder", "src/household-activity.mjs": "householdActivity",
+  "src/household-posts.mjs": "householdPosts", "src/household-stakes.mjs": "householdStakes", "src/idea-store.mjs": "ideas", "src/invite-hold-store.mjs": "inviteHold",
+  "src/last-active.mjs": "lastActive", "src/letter-notes.mjs": "letterNotes", "src/mail-blocks.mjs": "mailBlocks", "src/month-close.mjs": "monthClose",
+  "src/note-store.mjs": "notes", "src/parcel-room.mjs": "parcelRoom", "src/post-stake.mjs": "postStake", "src/refusal-log.mjs": "refusalLog",
+  "src/report-store.mjs": "reports", "src/save-emissions.mjs": "saveEmissions", "src/set-pieces.mjs": "setPieces", "src/stamp-lines.mjs": "stampLines",
+  "src/town-index-store.mjs": "townIndex", "src/town-posts.mjs": "townPosts", "src/unread-store.mjs": "unread", "src/world-hold.mjs": "worldHold",
+  "src/world-stake.mjs": "worldStake", "src/world-units.mjs": "worldUnits", "src/world.mjs": "world", "src/world2-guards.mjs": "guards",
+  "deploy/welcome-pass.mjs": "welcomePass", "deploy/event-sparks-pass.mjs": "eventSparksPass",
+  "world2/tools/stamp-mint-run.mjs": "stampMintRun", "world2/tools/stamp-lines.mjs": "stampLinesTool", "world2/tools/stamp-mint-parity.mjs": "stampMintParity",
+  "world2/tools/quest-snapshot-run.mjs": "questSnapshotRun", "tools/ballots-backfill.mjs": "ballotsBackfill", "tools/bug-stage-plan.mjs": "bugStagePlan",
+  "tools/convert-idea-marks.mjs": "convertIdeaMarks", "tools/post-award-plan.mjs": "postAwardPlan", "tools/quest-pay-plan.mjs": "questPayPlan",
 };
-const code = (f) => readFileSync(join(ROOT, "src", f), "utf8").split(/\r?\n/).filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+// The pen's own module names its three inner roads; the session lock's module borrows through penLockConnection's `mark-lock` default.
+const INNER = { "src/world2-pen.mjs": ["sessionKeys", "markLock", "penWrite"], "src/mark-stake-lock.mjs": [] };
+// Code only: block and line comments go, so a comment that names the pen or a borrow is not mistaken for one.
+const code = (f) => readFileSync(join(ROOT, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")
+  .split(/\r?\n/).map((l) => l.replace(/(^|[^:"'`\\])\/\/.*$/, "$1")).join("\n");
+const PEN_PATH = String.raw`"[./a-z0-9-]*world2-pen\.mjs"`;
+/** Every production module that reaches the pen's module AND names a borrow: found by scanning, never listed by hand. */
+function borrowers() {
+  const files = ["src", "deploy", "tools", "world2/tools"].flatMap((d) => readdirSync(join(ROOT, d)).filter((f) => f.endsWith(".mjs")).map((f) => `${d}/${f}`));
+  return files.filter((f) => { const c = code(f); return new RegExp(PEN_PATH).test(c) && /\b(officeRead|officeWrite|penLockConnection)\b/.test(c); }).sort();
+}
 
-test("4 · every borrowing module takes its pen through penFor with its own name, and none borrows around it", () => {
+test("4 · every module that borrows from the pen, found by scanning, takes it through penFor with its own name, and none borrows around it", () => {
+  const found = borrowers();
+  assert.deepEqual(found, [...Object.keys(BOUND), ...Object.keys(INNER)].sort(),
+    "the scan's borrowers are exactly the bound ones: a new borrower, or one that stopped borrowing, is red here until it is named");
   for (const [f, key] of Object.entries(BOUND)) {
     const src = code(f);
     assert.ok(src.includes(`penFor(PEN_CALLERS.${key})`), `${f} binds its pen as ${key}`);
     for (const other of Object.keys(PEN_CALLERS)) if (other !== key) assert.ok(!src.includes(`PEN_CALLERS.${other})`), `${f} names only its own caller, not ${other}`);
-    assert.doesNotMatch(src, /import\s*\{[^}]*\b(officeRead|officeWrite|penLockConnection)\b[^}]*\}\s*from\s*"\.\/world2-pen\.mjs"/, `${f}: no unbound static import`);
-    assert.doesNotMatch(src, /import\("\.\/world2-pen\.mjs"\)\)\s*\.\s*(officeRead|officeWrite)\b/, `${f}: no unbound dynamic borrow`);
-    assert.doesNotMatch(src, /\{[^}]*\b(officeRead|officeWrite)\b[^}]*\}\s*=\s*await import\("\.\/world2-pen\.mjs"\)/, `${f}: no unbound destructure`);
-    assert.doesNotMatch(src, /=\s*await import\("\.\/world2-pen\.mjs"\)\s*;/, `${f}: no raw module kept as a pen`);
+    assert.doesNotMatch(src, new RegExp(String.raw`import\s*\{[^}]*\b(officeRead|officeWrite|penLockConnection)\b[^}]*\}\s*from\s*${PEN_PATH}`), `${f}: no unbound static import`);
+    assert.doesNotMatch(src, new RegExp(String.raw`import\(${PEN_PATH}\)\)\s*\.\s*(officeRead|officeWrite)\b`), `${f}: no unbound dynamic borrow`);
+    assert.doesNotMatch(src, new RegExp(String.raw`\{[^}]*\b(officeRead|officeWrite)\b[^}]*\}\s*=\s*await import\(${PEN_PATH}\)\s*;`), `${f}: no unbound destructure`);
+    assert.doesNotMatch(src, new RegExp(String.raw`=\s*await import\(${PEN_PATH}\)\s*;`), `${f}: no raw module kept as a pen`);
   }
   const used = new Set(Object.values(BOUND));
-  const pen2 = code("world2-pen.mjs");
-  for (const key of ["sessionKeys", "markLock", "penWrite"]) { used.add(key); assert.ok(pen2.includes(`PEN_CALLERS.${key}`), `world2-pen.mjs names ${key}`); }
+  for (const [f, keys] of Object.entries(INNER)) for (const key of keys) { used.add(key); assert.ok(code(f).includes(`PEN_CALLERS.${key}`), `${f} names ${key}`); }
   assert.deepEqual([...used].sort(), Object.keys(PEN_CALLERS).sort(), "every name in the catalog has its borrower, and every borrower its name");
   // the lock's module is unchanged: it borrows through penLockConnection, whose default is mark-lock
-  assert.match(code("mark-stake-lock.mjs"), /\.penLockConnection\(env\)/);
+  assert.match(code("src/mark-stake-lock.mjs"), /\.penLockConnection\(env\)/);
+});
+
+test("4′ · the scan is live: an unbound borrower in a scanned directory would be found", () => {
+  const probe = `const { officeRead } = await import("../src/world2-pen.mjs");\nawait officeRead(async (c) => c.query("SELECT 1"));`;
+  assert.ok(new RegExp(PEN_PATH).test(probe) && /\b(officeRead|officeWrite|penLockConnection)\b/.test(probe), "the probe is what the scan looks for");
+  assert.doesNotMatch(probe, /penFor\(PEN_CALLERS\./, "and it names no caller, so it would fail test 4");
+  const commented = `// officeRead from "./world2-pen.mjs" is only mentioned here`;
+  const stripped = commented.replace(/(^|[^:"'\`\\])\/\/.*$/, "$1");
+  assert.doesNotMatch(stripped, new RegExp(PEN_PATH), "a comment that names the pen is not a borrow");
 });
 
 // ── 5. THE FAKES ─────────────────────────────────────────────────────────────
