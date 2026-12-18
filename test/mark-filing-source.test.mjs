@@ -273,6 +273,78 @@ test("THE GUESTBOOK: all three signatures under a bare author directory resolve 
   assert.deepEqual(source.declaredParentOf("dom-pidgey/signed-the-rastro"), { path: `${BOOK_DIR}/signed-the-rastro/mark.md`, parentId: BOOK_ID });
 });
 
+// ── A FAILED READ IS NOT REMEMBERED (Rivet's FIX on 5397b366) ────────────────
+//
+// The reader is cached per (clone, commit). A git call that fails once must not leave it answering "filed nowhere"
+// for the rest of that commit: the base write-down asked git again at every lookup, and so does this reader now. The
+// runner below fails on purpose, once, at one World sha; the second lookup at the SAME sha must recover. These need no
+// fold, so they run without a World checkout.
+
+function smallWorld(t) {
+  const repo = tempDir("postmark-filing-source-retry-");
+  t.after(() => { try { rmSync(repo, { recursive: true, force: true }); } catch { /* litter */ } });
+  const put = (p, text) => { mkdirSync(join(repo, dirname(p)), { recursive: true }); writeFileSync(join(repo, p), text); };
+  const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  put(`${MANOR_DIR}/mark.md`, rec(["kind: sited", "by: kinofire", `at: { x: ${MANOR_AT.x}, y: ${MANOR_AT.y} }`], "A manor."));
+  put(FIREPIT_FILE, rec(["kind: sited", "by: kinofire", "at: { x: 0, y: -2 }"], "A firepit."));
+  put(`${HALL_DIR}/mark.md`, rec(["kind: sited", "by: alder", "at: { x: 100, y: 100 }"], "A hall."));
+  put(ALDER_FIREPIT_FILE, rec(["kind: sited", "by: alder", "at: { x: 0, y: 0 }"], "Alder's firepit."));
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("-c", "user.name=fixture", "-c", "user.email=f@t.invalid", "commit", "-q", "-m", "canon");
+  return { repo, sha: git("rev-parse", "main").trim() };
+}
+
+/** A git runner that throws the FIRST time `fails(args)` holds, then runs git; it counts every call `counts(args)` holds. */
+function flakyRunner(fails, counts = fails) {
+  let thrown = false;
+  const seen = { calls: 0 };
+  const run = (repo, args) => {
+    if (counts(args)) seen.calls++;
+    if (!thrown && fails(args)) { thrown = true; throw new Error("transient git failure (injected)"); }
+    return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "ignore"] });
+  };
+  return { run, seen };
+}
+
+test("A FAILED TREE LISTING IS NOT KEPT: the first lookup throws, the next at the same sha lists again and finds the file", (t) => {
+  const { repo, sha } = smallWorld(t);
+  const isList = (a) => a[0] === "ls-tree";
+  const { run, seen } = flakyRunner(isList);
+  const reader = markFilingSource(repo, sha, { run });
+
+  assert.throws(() => reader.filedPathOf(FIREPIT), /transient git failure/, "the first lookup meets the failure (the door's try/catch admits on it, as before)");
+  assert.equal(reader.filedPathOf(FIREPIT), FIREPIT_FILE, "the same reader, the same sha: it lists again rather than answering 'filed nowhere'");
+  assert.deepEqual(reader.declaredParentOf(FIREPIT), { path: FIREPIT_FILE, parentId: MANOR });
+  assert.equal(reader.filedPathOf("alder/the-uphill-firepit"), ALDER_FIREPIT_FILE);
+  assert.equal(seen.calls, 2, "one failed listing, one that succeeded, and the successful one is kept");
+});
+
+test("A FAILED TARGET READ IS NOT KEPT: the first lookup answers absent, the next at the same sha reads the file again and finds it", (t) => {
+  const { repo, sha } = smallWorld(t);
+  const isTargetRead = (a) => a[0] === "show" && a[1] === `${sha}:${FIREPIT_FILE}`;
+  const { run, seen } = flakyRunner(isTargetRead);
+  const reader = markFilingSource(repo, sha, { run });
+
+  assert.equal(reader.filedPathOf(FIREPIT), null, "the unreadable candidate is no match THIS time, as the base write-down had it");
+  assert.equal(reader.filedPathOf(FIREPIT), FIREPIT_FILE, "the same reader, the same sha: the candidate is read again and matches");
+  assert.equal(reader.filedPathOf(FIREPIT), FIREPIT_FILE);
+  assert.equal(seen.calls, 2, "one failed read, one that succeeded, and the successful one is kept");
+});
+
+test("THE ANCESTOR MISS IS STILL REMEMBERED, as the framer always kept it: a failed ancestor read stays a miss at that reader", (t) => {
+  const { repo, sha } = smallWorld(t);
+  const isManorRead = (a) => a[0] === "show" && a[1] === `${sha}:${MANOR_DIR}/mark.md`;
+  const { run, seen } = flakyRunner(isManorRead);
+  const reader = markFilingSource(repo, sha, { run });
+
+  assert.equal(reader.idOfMarkFile.get(`${MANOR_DIR}/mark.md`), undefined, "the failed read names no ancestor");
+  assert.equal(reader.idOfMarkFile.get(`${MANOR_DIR}/mark.md`), undefined, "and the miss is kept: unchanged from fileFramer's memo");
+  assert.equal(seen.calls, 1, "the ancestor file was not asked again");
+  assert.equal(markFilingSource(repo, sha, { run: (r, a) => execFileSync("git", ["-C", r, ...a], { encoding: "utf8" }) }).idOfMarkFile.get(`${MANOR_DIR}/mark.md`), MANOR,
+    "the control: a reader whose read succeeds names the manor");
+});
+
 // ── THE ANCESTOR IDENTITIES ──────────────────────────────────────────────────
 
 test("THE ANCESTOR IDENTITIES: the manifest first (a fossil keeps its frozen id), the file's own `by:` after it, never a fallback under the root", { skip: WHY_SKIP }, (t) => {

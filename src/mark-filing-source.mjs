@@ -63,33 +63,41 @@ let _last = null;
  *   · `declaredParentOf(id)`: `{ path, parentId }` for a mark main keeps (`parentId` null when it is filed at its own id
  *     or directly under the root), or null when main keeps it nowhere.
  *
- * Every read is lazy and memoized: a caller that asks nothing reads nothing.
+ * Every read is lazy and memoized: a caller that asks nothing reads nothing. ONLY A READ THAT SUCCEEDED IS KEPT
+ * (POS-1196's FIX): a failed `ls-tree` or a failed file read throws or answers absent THIS time, as the write-down
+ * always did, and the next lookup at the same commit asks git again. A reader cached for a commit must never go on
+ * answering "filed nowhere" because one git call once failed. The one inherited exception is the ancestor lookup's
+ * own memo below, which keeps a missed ancestor as missed, exactly as the framer kept it.
+ *
+ * `run` is the git runner; a test hands in one that fails on purpose. A reader built with one is never cached.
  */
-export function markFilingSource(repo, sha) {
-  if (_last && _last.repo === repo && _last.sha === sha) return _last.source;
+export function markFilingSource(repo, sha, { run = git } = {}) {
+  const cacheable = run === git;
+  if (cacheable && _last && _last.repo === repo && _last.sha === sha) return _last.source;
 
-  const texts = new Map();   // path -> the file's text at `sha`, or null when it cannot be read there
+  const texts = new Map();   // path -> the file's text at `sha`; a read that failed is not kept, and is asked again
   const textAt = (path) => {
-    if (!texts.has(path)) {
-      let text = null;
-      try { text = git(repo, ["show", `${sha}:${path}`]); } catch { /* not at this commit: no record here */ }
-      texts.set(path, text);
-    }
-    return texts.get(path);
+    if (texts.has(path)) return texts.get(path);
+    let text;
+    try { text = run(repo, ["show", `${sha}:${path}`]); } catch { return null; /* not readable now: no record here, this time */ }
+    texts.set(path, text);
+    return text;
   };
 
-  // `ls-tree` once, bucketed by leaf directory so a lookup visits only that leaf's paths, in `ls-tree` order.
+  // `ls-tree` once, bucketed by leaf directory so a lookup visits only that leaf's paths, in `ls-tree` order. Built in a
+  // local and kept only once the listing has succeeded: a listing that throws leaves nothing behind.
   let byLeaf = null;
   const pathsWithLeaf = (leaf) => {
     if (!byLeaf) {
-      byLeaf = new Map();
-      for (const line of git(repo, ["ls-tree", "-r", "--name-only", sha, "--", MARKS_REL]).split("\n")) {
+      const listed = new Map();
+      for (const line of run(repo, ["ls-tree", "-r", "--name-only", sha, "--", MARKS_REL]).split("\n")) {
         const p = line.trim();
         if (!p.endsWith("/mark.md")) continue;
         const l = p.split("/").at(-2);
-        if (!byLeaf.has(l)) byLeaf.set(l, []);
-        byLeaf.get(l).push(p);
+        if (!listed.has(l)) listed.set(l, []);
+        listed.get(l).push(p);
       }
+      byLeaf = listed;
     }
     return byLeaf.get(leaf) ?? [];
   };
@@ -127,6 +135,6 @@ export function markFilingSource(repo, sha) {
   };
 
   const source = { sha, filedPathOf, idOfMarkFile, declaredParentOf };
-  _last = { repo, sha, source };
+  if (cacheable) _last = { repo, sha, source };
   return source;
 }
