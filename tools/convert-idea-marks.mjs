@@ -39,6 +39,7 @@ import { readIdeaMarks, planConversion, manifestSha, SOURCE_NOTE } from "../src/
 import { ledgerEntriesOf, carryApply, CONVERSION_VIA } from "../src/post-stake-engine.mjs";
 import { IDEA_CLASS } from "../src/ideas.mjs";
 import { townDate } from "./bug-stage-plan.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -88,7 +89,7 @@ export async function townFacts(town) {
 /** The idea posts the store already holds: `{ posts: Map(origin.mark → id), held: Set(every idea post id) }`, or null when no store is configured (said in the printout). */
 export async function storePosts({ env = process.env } = {}) {
   if (!env.WORLD2_PG_URL && !env.PGHOST && !env.PGDATABASE) return null;
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.convertIdeaMarks);
   return officeRead(async (client) => {
     const { rows } = await client.query("SELECT id, fields->'origin'->>'mark' AS origin FROM posts WHERE class = $1 ORDER BY id", [IDEA_CLASS]);
     const { rows: all } = await client.query("SELECT id FROM posts");
@@ -163,7 +164,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, marks =
   }
 
   const { penTransaction } = await import("../src/write.mjs");
-  const { landStamped } = await import("../src/stamp-lines.mjs");
+  const { landStampedTold, UNRECORDED_EXIT } = await import("../src/stamp-lines.mjs");
   const pass = async () => {
     if (apply && env.TOWN_PUSH === "1") { const r = git(town, "pull", "--ff-only", "-q"); if (r.status !== 0) return { error: "convert-idea-marks: the town clone could not be brought current; nothing written" }; }
     let f, read, known;
@@ -216,9 +217,10 @@ export async function main(argv = process.argv.slice(2), { facts = null, marks =
       const verified = spawnSync(process.execPath, townToolArgv(town, "stamp-verify.mjs", ["--repo", town]), { cwd: town, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
       if (verified.status !== 0) return { error: `convert-idea-marks: the town's stamp-verify is red after the carry — ${(verified.stderr || verified.stdout).split(/\r?\n/)[0]}. The carry is put back, nothing written to the ledger.`, made };
       const message = `convert: ${carried.moves.length} stake position(s) carried from idea marks to idea posts · ✦${carried.proof.carried} (POS-854)\n\n${carried.moves.map((m) => `world-mark/${m.mark} → post/${m.post} · ${m.handle} · ${m.n}`).join("\n")}`;
-      const landed = await landStamped(town, [join(town, LEDGER_REL)], message, { env });
+      // POS-1309: landed and not recorded by the store is its own outcome, never "put back" and never to be carried again
+      const landed = await landStampedTold(town, [join(town, LEDGER_REL)], message, { env });
       if (landed?.error) return { error: `convert-idea-marks: the carry could not land (${landed.error.defect ?? landed.error.code}) — ${landed.error.hint ?? ""}. Put back; posts stand.`, made };
-      carried = { ...carried, commit: landed };
+      carried = landed?.unrecorded ? { ...carried, commit: landed.unrecorded.commit, unrecorded: landed.unrecorded } : { ...carried, commit: landed };
     }
     return { made, carried, plan, digest };
   };
@@ -233,11 +235,12 @@ export async function main(argv = process.argv.slice(2), { facts = null, marks =
   }
   writeFileSync(receipt, JSON.stringify({
     digest: out.digest, date, ref, applied_at: new Date().toISOString(),
-    posts: out.made, stakes: out.carried ? { moves: out.carried.moves, proof: out.carried.proof, commit: out.carried.commit ?? null } : null,
+    posts: out.made, stakes: out.carried ? { moves: out.carried.moves, proof: out.carried.proof, commit: out.carried.commit ?? null, ...(out.carried.unrecorded ? { unrecorded: out.carried.unrecorded } : {}) } : null,
     notices_drafted: out.plan.notices, notices_sent: 0,
     note: "the marks stand until the world half withdraws each, naming its post; the notices are drafted and unsent",
   }, null, 1), { flag: "wx" });
   log(`[convert-idea-marks] ${out.made.filter((m) => !m.existed).length} post(s) made, ${out.made.filter((m) => m.existed).length} already there; ✦${out.carried?.proof.carried ?? 0} carried in ${out.carried?.moves.length ?? 0} position(s); receipt at ${receipt}. Notices drafted, none sent.`);
+  if (out.carried?.unrecorded) { err(`[convert-idea-marks] LANDED, NOT RECORDED at ${out.carried.commit} — ${out.carried.unrecorded.defect}. ${out.carried.unrecorded.hint}`); return UNRECORDED_EXIT; }
   return 0;
 }
 

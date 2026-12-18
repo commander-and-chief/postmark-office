@@ -2,7 +2,10 @@
 // bug-stage-plan.mjs — the bug stage stamps the town owes, and the reviewed pass that pays them.
 //
 //   node tools/bug-stage-plan.mjs --town <town-clone>                        the plan: writes nothing, needs no key
-//   node tools/bug-stage-plan.mjs --town <town-clone> --apply --key <pem> [--date YYYY-MM-DD] [--quiet]
+//   node tools/bug-stage-plan.mjs --town <town-clone> --apply --key <pem> [--date YYYY-MM-DD] [--quiet] [--land]
+//
+//   --land (POS-1309): a pass run BY HAND lands what it wrote through the store (src/stamp-landing.mjs), under the town lock
+//   the operator holds. The keep tick does not pass it: the tick lands its own candidate (deploy/office-keep.sh).
 //
 //   env: WORLD2_PG_URL (or PG*), the office's own store — the plan reads the
 //        bug class's acts from it, and nothing else.
@@ -86,6 +89,7 @@ import { importTownTool, townToolArgv } from "../src/town-tool.mjs"; // POS-994:
 
 import { BUG_CLASS, BUG_LADDER, CONFIRMED_CAP, SKIPPED_RECREDIT_STAGES, STATE_CONFIRMED, stageAmount } from "../src/bugs.mjs";
 import { ACT_ADVANCE, ACT_RECREDIT, ACT_SKIP } from "../src/events.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const TZ = () => process.env.TOWN_TZ ?? "America/New_York";
 
@@ -382,7 +386,7 @@ export async function townEngine(town) {
  * no house holds, and an unresolved resident must stay unresolved here (null).
  */
 export async function storeFacts({ env = process.env } = {}) {
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.bugStagePlan);
   const { houseOfVia } = await import("../src/household-deriver.mjs");
   return officeRead(async (client) => {
     const { rows } = await client.query(
@@ -485,12 +489,30 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
       rcRefused.push(r);
     }
   }
+  // POS-1309: A STANDALONE PASS LANDS THROUGH THE STORE. The tick lands its own (deploy/office-keep.sh); a pass run by hand
+  // used to end by asking the operator to commit the ledger, a raw landing the store learned of only later. With --land the
+  // lines this pass wrote land here (src/stamp-landing.mjs § landLedger: an append, the town's verifier, the store and the
+  // commit together with STAMP_LINES=store), refused rows or not: what was written is the town's; what was refused stays owed.
+  const landing = argv.includes("--land") ? await landWritten(town, { env, log, err }) : null;
+  if (landing && !landing.landed && !landing.nothing) return 1;
+  if (landing?.unrecorded) return (await import("../src/stamp-lines.mjs")).UNRECORDED_EXIT;
   if (refused.length || rcRefused.length || rcBroken) {
     err(`[bug-stage-plan] ${parsed.owed.length - refused.length} of ${parsed.owed.length} stage line(s) and ${rcParsed.owed.length - rcRefused.length} of ${rcParsed.owed.length} correction(s) written; the town refused the rest — each stays owed, and the next reviewed pass names it again`);
     return 1;
   }
-  log(`[bug-stage-plan] ${parsed.owed.length} stage line(s)${rcParsed.owed.length ? ` and ${rcParsed.owed.length} correction(s) (two lines each)` : ""} written — run the town's stamp-verify, then commit the ledger`);
+  log(`[bug-stage-plan] ${parsed.owed.length} stage line(s)${rcParsed.owed.length ? ` and ${rcParsed.owed.length} correction(s) (two lines each)` : ""} written${landing ? "" : " — land them through the store: run this again with --land, or tools/stamp-land.mjs (never a raw commit of the ledger)"}`);
   return 0;
+}
+
+/** The pass's written lines, landed (POS-1309, src/stamp-landing.mjs § landLedger). Says what became of them. */
+async function landWritten(town, { env, log, err }) {
+  const { landLedger } = await import("../src/stamp-landing.mjs");
+  const out = await landLedger(town, { message: "mint: bug stage pass (by hand, via bug-stage-plan --land)", env, log: err });
+  if (out.unrecorded) err(`[bug-stage-plan] LANDED, NOT RECORDED: ${out.unrecorded.defect}. ${out.unrecorded.hint}`);
+  else if (out.landed) log(`[bug-stage-plan] landed ${out.lines} line(s) as ${out.commit ?? "(no new commit)"}, through the ${out.through}`);
+  else if (out.nothing) log("[bug-stage-plan] nothing new on the ledger to land");
+  else err(`[bug-stage-plan] NOT LANDED: ${out.refused ?? out.error?.defect ?? "the pen's push could not land"} — the lines stay on disk, uncommitted; land them with tools/stamp-land.mjs once that is fixed`);
+  return out;
 }
 
 // Script only when run as one (the realpath compare: deploy/welcome-pass.mjs § entry guard).
