@@ -2957,6 +2957,142 @@ test("§19 five on one door inside ten minutes is DOWN; five over two doors is a
   assert.equal(tripDoor("[office] something new about the office tripped"), "a door the line does not name");
 });
 
+// ── §23 the writes the town lock turned away (POS-1167) ──
+//
+// Why it was filed (Darko, 2026-11-21 16:12 EST, after Rei's walks bounced twice): "also why the sentinel stil hasn't
+// barked about it". The ruling (Darko, 2026-12-10, POS-1536/b): "Yes, the hourly count: Jetto adds a read-only count to
+// the sentinel (amber at 2 in an hour, red at 5, or his thresholds)". The issue's own words for the colours: "Show it
+// STALE (amber) at 2 or more, and DOWN at 5 or more". Its falsifier: "replaying 2026-11-21 20:00 to 21:15Z, the check
+// names the 20:08, 20:23 and 21:08Z bounces." The minutes are the issue's; the seconds and the exec are invented (a walk
+// runs crossing-exec.mjs), since the box's journal for that day is not a test's to read.
+//
+// New names are read off the module's namespace, so on a sentinel without §23 each test below fails by its own name
+// instead of the whole file failing to load.
+import * as S23 from "../tools/site-sentinel.mjs";
+import { lockArgv, execUnderTownLock } from "../src/town-lock.mjs";
+
+const LOCK_LINE = (atMs, exec, totalMs, exit = null) => JOURNAL_LINE(atMs, `[town-lock] ${exec} total=${totalMs}ms${exit == null ? "" : ` exit=${exit}`}`);
+const at21 = (hms) => Date.parse(`2026-11-21T${hms}Z`);
+const NOV21 = [
+  LOCK_LINE(at21("19:52:30"), "crossing-exec.mjs", 1840),
+  LOCK_LINE(at21("20:08:41"), "crossing-exec.mjs", 30014, 1),
+  LOCK_LINE(at21("20:23:17"), "crossing-exec.mjs", 30009, 1),
+  LOCK_LINE(at21("20:40:02"), "crossing-exec.mjs", 2210),
+  LOCK_LINE(at21("20:50:44"), "stake-exec.mjs", 412, 1), // an exec that crashed: exit 1, but no 30-second wait
+  LOCK_LINE(at21("21:08:05"), "crossing-exec.mjs", 30021, 1),
+];
+
+test("§23 the bounce is the line execUnderTownLock prints: exit 1 after flock's whole wait; a crash's quick exit 1 is not one", async () => {
+  assert.equal(typeof S23.townLockBounce, "function", "the sentinel reads the [town-lock] line");
+  // The wait is the writer's own: every flock the office's writes take waits the same 30 s.
+  for (const opts of [{}, { shared: true, alsoLock: "/srv/postmark-office/draft-locks/h.lock" }]) {
+    const [, args] = lockArgv("x-exec.mjs", "{}", opts, true);
+    const waits = args.flatMap((a, i) => (a === "-w" ? [Number(args[i + 1]) * 1000] : []));
+    assert.ok(waits.length >= 1);
+    for (const w of waits) assert.equal(w, S23.BOUNCE_WAIT_MS, "the sentinel's wait is the one lockArgv gives flock");
+  }
+  // The real writer, on an exec that exits 1 at once: its line is read, and it is not a bounce.
+  const dir = tempDir("sentinel-bounce-");
+  const exec = join(dir, "exit-one-exec.mjs");
+  _wf(exec, "process.exit(1);\n");
+  const said = [];
+  const was = { err: console.error, lock: process.env.TOWN_LOCK };
+  process.env.TOWN_LOCK = join(dir, "town.lock");
+  console.error = (...a) => said.push(a.join(" "));
+  try { await assert.rejects(execUnderTownLock(exec, "{}", process.env)); }
+  finally {
+    console.error = was.err;
+    if (was.lock === undefined) delete process.env.TOWN_LOCK; else process.env.TOWN_LOCK = was.lock;
+  }
+  const line = said.find((l) => l.startsWith("[town-lock] "));
+  assert.match(line, /^\[town-lock\] exit-one-exec\.mjs total=\d+ms exit=1$/);
+  assert.equal(S23.townLockBounce(line), null, "a crash under the lock is §19's to count, not a bounce");
+  // The same line, had it waited the full 30 s, is one; a write that landed is not; nor is any other exit.
+  const waited = line.replace(/total=\d+ms/, "total=30014ms");
+  assert.deepEqual(S23.townLockBounce(waited), { exec: "exit-one-exec.mjs", totalMs: 30014 });
+  assert.deepEqual(S23.townLockBounce("[town-lock] crossing-exec.mjs total=30002ms lease=4ms slot=wt-2 exit=1"), { exec: "crossing-exec.mjs", totalMs: 30002 }, "a pooled lane's note sits between");
+  assert.equal(S23.townLockBounce("[town-lock] crossing-exec.mjs total=30014ms"), null, "it landed");
+  assert.equal(S23.townLockBounce("[town-lock] crossing-exec.mjs total=30014ms exit=12"), null);
+  assert.equal(S23.townLockBounce("[town-lock] crossing-exec.mjs total=29999ms exit=1"), null);
+  assert.equal(S23.townLockBounce("[office] something about [town-lock] x total=30014ms exit=1"), null);
+});
+
+test("§23 the hourly count: 2 in an hour is STALE (amber), 5 DOWN (red); one is named and not alarmed; unread is STALE", () => {
+  assert.equal(typeof S23.classifyWriteBounces, "function", "the sentinel counts bounced writes");
+  assert.deepEqual([CONFIG.writeBounces?.lookbackMs, CONFIG.writeBounces?.staleAt, CONFIG.writeBounces?.downAt], [HOUR, 2, 5],
+    'LAW (POS-1536/b): "amber at 2 in an hour, red at 5"');
+  const nowMs = at21("21:15:00");
+  const c = (mins, exec = "crossing-exec.mjs") => S23.classifyWriteBounces({
+    bounces: mins.map((m) => ({ atMs: nowMs - m * MINUTE, exec })), nowMs, sinceMs: nowMs - HOUR, staleAt: 2, downAt: 5,
+  });
+  const none = c([]);
+  assert.deepEqual([none.verdict, none.reason], ["OK", "no write was turned away by a busy town lock in the last 1h"]);
+  const one = c([7]);
+  assert.equal(one.verdict, "OK");
+  assert.equal(one.reason, "1 write was turned away by a busy town lock in the last 1h, under the line of 2: crossing-exec.mjs ×1 (21:08:00Z)");
+  const two = c([52, 7]);
+  assert.equal(two.verdict, "STALE", 'LAW: "Show it STALE (amber) at 2 or more"');
+  assert.equal(two.reason, "2 writes were turned away by a busy town lock in the last 1h: crossing-exec.mjs ×2 (20:23:00Z; 21:08:00Z)");
+  assert.equal(c([1, 2, 3, 4]).verdict, "STALE", "four is still amber");
+  const five = c([1, 2, 3, 4, 59]);
+  assert.equal(five.verdict, "DOWN", 'LAW: "and DOWN at 5 or more"');
+  assert.match(five.reason, /^5 writes were turned away by a busy town lock in the last 1h: crossing-exec\.mjs ×5 \(/);
+  assert.equal(five.finding, "down crossing-exec.mjs");
+  // Two execs are named apart, the busier first.
+  const mixed = S23.classifyWriteBounces({
+    bounces: [{ atMs: nowMs - 9 * MINUTE, exec: "stake-exec.mjs" }, { atMs: nowMs - 8 * MINUTE, exec: "crossing-exec.mjs" }, { atMs: nowMs - 3 * MINUTE, exec: "crossing-exec.mjs" }],
+    nowMs, sinceMs: nowMs - HOUR, staleAt: 2, downAt: 5,
+  });
+  assert.equal(mixed.reason, "3 writes were turned away by a busy town lock in the last 1h: crossing-exec.mjs ×2 (21:07:00Z; 21:12:00Z); stake-exec.mjs ×1 (21:06:00Z)");
+  assert.equal(mixed.finding, "stale crossing-exec.mjs, stake-exec.mjs");
+  const unread = S23.classifyWriteBounces({ bounces: null, journalWhy: "spawnSync journalctl ENOENT", nowMs, sinceMs: nowMs - HOUR });
+  assert.deepEqual([unread.verdict, unread.reason], ["STALE", "the office's journal could not be read for writes a busy town lock turned away (spawnSync journalctl ENOENT)"]);
+});
+
+test("§23 THE TICK replays 2026-11-21 20:00–21:15Z: it names the 20:08, 20:23 and 21:08Z bounces, and barks once", async () => {
+  const config = boxAt(at21("20:00:00"), at21("21:15:00"));
+  let state = {};
+  const said = [];
+  const named = new Set();
+  for (const hm of ["20:10", "20:20", "20:30", "20:40", "20:50", "21:00", "21:10", "21:15"]) {
+    const t = await boxTick(config, at21(`${hm}:00`), { state, journal: [...GREEN_JOURNAL, ...NOV21] });
+    const p = probeOf(t, "write_bounces");
+    assert.ok(p, `the ${hm}Z tick carries a write_bounces probe`);
+    for (const m of p.reason.matchAll(/(\d\d:\d\d):\d\dZ/g)) named.add(m[1]);
+    said.push(`${hm} ${p.verdict} ${t.alerts.filter((a) => a.key === "write_bounces").map((a) => a.alert.kind).join(",")}`.trim());
+    state = t.nextState;
+    if (hm === "20:30") assert.equal(p.reason, "2 writes were turned away by a busy town lock in the last 1h: crossing-exec.mjs ×2 (20:08:41Z; 20:23:17Z)");
+    if (hm === "21:10") assert.equal(p.reason, "2 writes were turned away by a busy town lock in the last 1h: crossing-exec.mjs ×2 (20:23:17Z; 21:08:05Z)");
+  }
+  assert.deepEqual([...named].sort(), ["20:08", "20:23", "21:08"], "the issue's falsifier: the three bounces are named, and the crash at 20:50 is not");
+  assert.deepEqual(said, ["20:10 OK", "20:20 OK", "20:30 STALE onset", "20:40 STALE", "20:50 STALE", "21:00 STALE", "21:10 STALE", "21:15 STALE"],
+    "amber once the hour holds two, said once, silent while it holds");
+});
+
+test("§23 a new red on a board already red barks as new: the 11-21 shape, with another probe DOWN first", async () => {
+  // POS-1167: "A new DOWN reason on a board that is already red should still reach the alarm as new: say how it does
+  // today". How: every probe has its own edge (transition), so a probe going bad fires its own onset whatever else is red.
+  const fromMs = at21("20:00:00");
+  const config = boxAt(fromMs, at21("21:15:00"), { backup: BACKUP({ at: "2026-11-21T08:00:00Z", status: "failed", stage: "ship" }) });
+  const first = await boxTick(config, at21("20:20:00"), { journal: [...GREEN_JOURNAL, ...NOV21] });
+  assert.equal(probeOf(first, "backup_outcome").verdict, "DOWN");
+  assert.equal(composeBoard({ probes: first.probes, nowIso: first.nowIso, alerting: {} }).status, "DOWN", "the board is red before the bounces climb");
+  const five = [1, 2, 3, 4, 5].map((m) => LOCK_LINE(at21("20:20:00") + m * MINUTE, "crossing-exec.mjs", 30010, 1));
+  const t = await boxTick(config, at21("20:30:00"), { state: first.nextState, journal: [...GREEN_JOURNAL, ...NOV21, ...five] });
+  assert.equal(probeOf(t, "write_bounces")?.verdict, "DOWN");
+  assert.deepEqual(t.alerts.map((a) => `${a.key}:${a.alert.kind}`).filter((k) => /^(write_bounces|backup_outcome)/.test(k)), ["write_bounces:onset"],
+    "the bounces bark as new; the standing backup red stays silent");
+  const msg = composeMessage({ alerts: t.alerts, board: composeBoard({ probes: t.probes, nowIso: t.nowIso, alerting: {} }), nowIso: t.nowIso });
+  assert.match(msg, /DOWN — the office's bounced writes: 7 writes were turned away by a busy town lock in the last 1h: crossing-exec\.mjs ×7/);
+});
+
+test("§23 a journal this user cannot see is STALE, as for §14 and §19", async () => {
+  const nowMs = at21("21:15:00");
+  const blind = await boxTick(boxAt(at21("20:00:00"), nowMs), nowMs, { journal: [] });
+  assert.equal(probeOf(blind, "write_bounces")?.verdict, "STALE");
+  assert.match(probeOf(blind, "write_bounces").reason, /journalctl shows no line of postmark-office\.service at all, so this user cannot see its journal/);
+});
+
 // ── §21 the acknowledgement ──
 
 const ACK = (over = {}) => ({ probe: "failed_units", issue: "STAR-151", until: new Date(T0 + 6 * DAY_MS).toISOString(), ...over });
