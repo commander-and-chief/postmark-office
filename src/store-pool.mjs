@@ -261,9 +261,10 @@ export async function onPenClient(pool, by, fn, { caller = null } = {}) {
     return await holding.run(mark, () => fn(client, () => { discard = true; }));
   } finally {
     mark.open = false;
-    if (!(await label.unnamed(discard))) discard = true;
-    client.removeListener?.("error", heard);
-    client.release(discard ? true : undefined);
+    await label.giveBack(discard, (drop) => {
+      client.removeListener?.("error", heard);
+      client.release(drop ? true : undefined);
+    });
     lease.released();
   }
 }
@@ -276,19 +277,30 @@ export async function onPenClient(pool, by, fn, { caller = null } = {}) {
 // transaction-local one would arrive only after the BEGIN's answer, and a
 // transaction can sit idle in that gap with no name. Being a session setting,
 // it would outlive the borrow, so it is set back to the pool's own prefix as the
-// borrow's last statement, after the borrower's COMMIT or ROLLBACK. Each
-// connection carries only its own borrower's name, so two borrowers at once
-// cannot exchange them. A connection whose name cannot be set back for certain
-// (the reset failed, or the borrower already said not to trust it) is discarded,
-// never handed to the next borrower still wearing this one's name; the
-// borrower's own result or error is what the caller gets either way.
+// borrow's last statement, after the borrower's COMMIT or ROLLBACK, before it
+// goes back to the pool to idle. Each connection carries only its own
+// borrower's name, so two borrowers at once cannot exchange them. A connection
+// whose name cannot be set back for certain (the reset failed, or the borrower
+// already said not to trust it) is discarded, never handed to the next borrower
+// still wearing this one's name; the borrower's own result or error is what the
+// caller gets either way.
+//
+// ONE EXCEPTION, AND IT IS NOT A LEAK: when a borrower is already waiting for a
+// connection, pg-pool hands this one straight to it inside `release` (pg-pool §
+// _release → _pulseQueue, the client just released), and that borrower's own first
+// statement is its own name. The connection then never idles in the pool, nor runs
+// anyone's work, under this one's name, and setting the prefix back would only hold
+// it one round trip longer while the queue waits: under a crowd that round trip
+// alone spread the act doors' shared reads into more waves than they may take
+// (test/crowd-store-connections.test.mjs). The queue is looked at in the same
+// synchronous step as the release, so it cannot empty in between.
 const NAME_SQL = "SELECT set_config('application_name', $1, false)";
 
 /**
- * Name `client`, just taken from `pool`, as `caller`'s. → `{ named, unnamed(distrusted) }`: `named` settles once the label is set
- * (it rejects, and the client must be discarded, if it could not be); `unnamed(distrusted)` sets the pool's prefix back and resolves
- * true, or resolves false (never rejects) when the client must be discarded: `distrusted` already, its label never set, or the reset
- * failed.
+ * Name `client`, just taken from `pool`, as `caller`'s. → `{ named, giveBack(distrusted, release) }`: `named` settles once the label
+ * is set (it rejects, and the client must be discarded, if it could not be). `giveBack` calls `release(drop)` exactly once and never
+ * rejects: `drop` is true when the client must be discarded (`distrusted` already, its label never set, or the reset failed); it is
+ * false once the pool's prefix is set back, or at once when a borrower is waiting to be handed this client.
  */
 export function labelPenClient(pool, client, caller) {
   const base = penLabelBase(pool);
@@ -297,9 +309,12 @@ export function labelPenClient(pool, client, caller) {
   named.catch(() => {});
   return {
     named,
-    async unnamed(distrusted) {
-      if (distrusted || !set) return false;
-      try { await client.query(NAME_SQL, [base]); return true; } catch { return false; }
+    async giveBack(distrusted, release) {
+      if (distrusted || !set) return release(true);
+      if (pool?.waitingCount > 0) return release(false); // handed straight on, and named again first by its next borrower
+      let kept = false;
+      try { await client.query(NAME_SQL, [base]); kept = true; } catch { /* not set back: discarded below */ }
+      return release(!kept);
     },
   };
 }
@@ -320,12 +335,11 @@ export async function penBorrowNamed(pool, caller) {
   };
   client.on?.("error", heard);
   const label = labelPenClient(pool, client, caller);
-  const back = async (discard) => {
-    const kept = await label.unnamed(discard || broken);
+  const back = (discard) => label.giveBack(discard || broken, (drop) => {
     client.removeListener?.("error", heard);
     client.release = giveBack; // the pool's own again, as it was handed over
-    giveBack.call(client, kept ? undefined : true);
-  };
+    giveBack.call(client, drop ? true : undefined);
+  });
   try { await label.named; }
   catch (e) { await back(true); throw e; }
   let gone = null;

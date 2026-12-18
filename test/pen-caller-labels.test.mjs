@@ -188,6 +188,30 @@ test("1d · ONE CLIENT REUSED: after a success, a callback error and an SQL erro
   } finally { await p.done(); }
 });
 
+test("1d′ · HANDED STRAIGHT ON: a borrower already waiting gets the client and names it first; it never runs under the last one's name", async (t) => {
+  if (skip) return t.skip(skip);
+  const p = await realPen({ max: 1, trace: true });
+  try {
+    let letGo;
+    const held = new Promise((ok) => { letGo = ok; });
+    const first = pen.penFor(PEN_CALLERS.events).officeRead(async (c) => { await held; return c.processID; });
+    await sleep(50);
+    const second = pen.penFor(PEN_CALLERS.notes).officeRead(async (c) => ({ pid: c.processID, app: await show(c) }));
+    for (let i = 0; i < 100 && p.pool.waitingCount === 0; i++) await sleep(5);
+    assert.equal(p.pool.waitingCount, 1, "the second borrower is waiting for the one connection");
+    letGo();
+    const [pidA, b] = await Promise.all([first, second]);
+    assert.equal(b.pid, pidA, "the same client, handed on");
+    assert.equal(b.app, `${p.base}:notes`);
+    const onIt = p.log.filter((e) => e.pid === pidA);
+    const handOn = onIt.findIndex((e) => e.sql === NAME_SQL && e.params[0] === `${p.base}:notes`);
+    assert.ok(handOn > 0, "the waiter named it");
+    assert.ok(onIt.slice(handOn + 1).every((e) => e.app !== `${p.base}:events`), "nothing ran on it under the last borrower's name after the hand-on");
+    assert.equal(onIt.at(-1).sql, NAME_SQL, "and with nobody waiting after it, its last statement set the pool's name back");
+    assert.equal((await seen(pidA)).app, p.base, "so it idles as the pool's");
+  } finally { await p.done(); }
+});
+
 test("1e · THE POOLED LOCK ROAD: the session lock's connection is `mark-lock`, untracked, outside a transaction, and leaves no name behind", async (t) => {
   if (skip) return t.skip(skip);
   const p = await realPen({ max: 1 });
@@ -377,6 +401,24 @@ test("2g · labelledQueryable (the resolver's): one per pool and caller, each qu
   const gone = strictPool({ fail: (t) => t === "SELECT 1", lost: true });
   await assert.rejects(labelledQueryable(gone.pool, PEN_CALLERS.sessionKeys).query("SELECT 1"), /Connection terminated/);
   assert.deepEqual(gone.log.slice(-2), ["SELECT 1", "release(discard)"], "a lost session: discarded, not reset");
+});
+
+test("2g′ · with a borrower waiting, the client is handed on kept and not set back; with none, it is set back first", async () => {
+  const waiting = strictPool();
+  waiting.pool.waitingCount = 1;
+  await pen.officeRead(async () => {}, { pool: waiting.pool, caller: PEN_CALLERS.events });
+  assert.deepEqual(waiting.log, ["connect", `name ${BASE}:events`, "BEGIN READ ONLY", "COMMIT", "release"]);
+  const lock = await penBorrowNamed(waiting.pool, PEN_CALLERS.markLock);
+  await lock.release();
+  assert.deepEqual(waiting.log.slice(-2), [`name ${BASE}:mark-lock`, "release"]);
+  const distrusted = strictPool({ fail: (t) => t === "ROLLBACK" });
+  distrusted.pool.waitingCount = 1;
+  await assert.rejects(pen.officeRead(async () => { throw new Error("x"); }, { pool: distrusted.pool, caller: PEN_CALLERS.events }));
+  assert.equal(distrusted.log.at(-1), "release(discard)", "a waiter never gets a distrusted client");
+  const none = strictPool();
+  none.pool.waitingCount = 0;
+  await pen.officeRead(async () => {}, { pool: none.pool, caller: PEN_CALLERS.events });
+  assert.deepEqual(none.log.slice(-2), [`name ${BASE}`, "release"]);
 });
 
 test("2h · both readTownIndex branches (its test pool and the pen's own) carry `town-index`", async () => {
