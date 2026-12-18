@@ -19,6 +19,7 @@
 // conversation": it is unavailable, and nothing falls back to the radius on its account.
 
 import { spawnSync } from "node:child_process";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { fileURLToPath } from "node:url";
 import { frozenEventRooms, writeEventMembership, frameFlagOf, durableLanded, archivedRoomRows, archivedRoomView, composeProbe } from "./durable-rooms.mjs"; // POS-1203: an ended event's rooms, fixed to its own window
 import { faultLogged } from "./fault-words.mjs"; // the log's own reader of an error (POS-1203: a failed freeze is logged and never throws)
@@ -212,7 +213,7 @@ export async function freezeEventRooms(row, collect, { env = process.env, source
   const m = collect?.membership;
   if (!m) return { froze: false, why: "nothing to fix (not ended, already fixed, or its rooms cannot be told)" };
   try {
-    const pen = await import("./world2-pen.mjs");
+    const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
     const rooms = m.rooms.map(({ frame, frame_flag, ...header }) => ({ id: header.id, header, frame, frame_flag, says: m.members.find((x) => x.id === header.id)?.says ?? [] }));
     const out = await pen.officeWrite((client) => writeEventMembership(client, {
       eventId: row.id, window: m.window, unplaced: m.unplaced, source, rooms,
@@ -430,7 +431,8 @@ export async function eventEvidenceReleased(pen, event, { now, edges, collect = 
 // acceptance; status 'standing'). A pending, refused or retracted claim is not, and a draft is the household's own. So the gallery
 // and a circle's children are read from standing marks only. CREDIT is the maker — the mark's own `by` (owner) and household; the
 // PICTURE is the spark's own `picture` property, as the maker gave it; with none, the mark's own `image` (the core mark field a
-// picture arrives in through the album's door, POS-1598), carried as it stands; with neither, there is no picture. Nothing else is
+// picture arrives in through the album's door, POS-1598, and every door writes a new picture to since POS-1630), carried as it
+// stands; with neither, there is no picture. A legacy `picture` already written is read as it is, never rewritten. Nothing else is
 // inferred: a property absent is absent.
 // THE SPINE (WLD-173, Darko 10:46): a spark stands under every circle on its `circle_path`; `on` is the circle it ties to (the
 // path's end), `below` every deeper one. Its own `parent_spark` link is shown as itself and never moves it in the tree.
@@ -697,7 +699,8 @@ export const FREE_COMPLETED_SQL = `SELECT p.id, p.title, p.author AS host, p.hou
   WHERE p.class = 'event' AND p.fields ? 'completed' AND NOT (p.fields ? 'stake') AND p.author = ANY($1)
   ORDER BY ${COMPLETED_AT} DESC, p.id`;
 /** Under ONE household's keys (007: a draft is visible only there): its residents' draft sparks of these events, in made order. */
-export const EVENT_DRAFTS_SQL = `SELECT c.slug, c.claimant, c.data->>'event' AS event, c.data->>'recounting' AS recounting
+export const EVENT_DRAFTS_SQL = `SELECT c.slug, c.claimant, c.data->>'event' AS event, c.data->>'recounting' AS recounting,
+       c.body, c.geometry, c.data
   FROM claims c
   WHERE c.status = 'draft' AND c.class = '${SPARK_CLASS}' AND c.claimant = ANY($1) AND c.data->>'event' = ANY($2)
   ORDER BY length(c.slug), c.slug`;
@@ -705,29 +708,134 @@ export const EVENT_DRAFTS_SQL = `SELECT c.slug, c.claimant, c.data->>'event' AS 
 const leaf = (id) => String(id).split("/").slice(1).join("/");
 const listed = (ids) => ids.join(", ");
 
-/** One invitation, in the needs-you list's own shape: what it is, why it waits on you, and the act that answers it. */
-export function recountingInvitation(r) {
-  if (Array.isArray(r.drafts)) {
-    return {
-      event: r.id, title: r.title ?? null, drafts: r.drafts, host: r.host, completed_at: r.completed_at,
-      cause: `your event "${r.title ?? r.id}" ended; it was posted before events were staked, so its rooms' sparks start as your drafts. Your spark drafts that name it and still carry its invitation's words (or its title): ${listed(r.drafts)} — write what actually happened. A draft is not the town's canon and lives only in your own reading of the world until you publish it with 1 stamp, like any mark`,
-      act: `world_leave_mark { slug: "${leaf(r.drafts[0])}", … } — the draft as it stands, with properties: { recounting: "<what happened>" }; stamps: 1 publishes it`,
-    };
+// ── THE DRAFT AS IT STANDS (the host's half of "send it back whole") ─────────
+//
+// An amendment KEEPS every field it does not send (Carry, amend-carry.mjs: the journal and draft paths both compose the earlier
+// version before the replacement is written) and removes one only when `clear` names it; it once replaced the whole mark
+// (amendment-loss.mjs § POS-1284). The slug is already the host's, so the leave that answers this invitation is an `amend: true`,
+// the recounting rewritten, and handing every field the draft holds back whole still makes it exact. The door's
+// own reads never hand a draft's frame or properties back (a draft's focus is its receipt; the marks list carries its body and
+// at), so the host was asked to resend fields they could not see — an event spark's frozen frame, its `rooms`, its `present`.
+// The invitation already reads the drafts under the household's own keys (007), and it is that household's private needs-you
+// alone (never the doorstep's line, a Hearth or a public read), so it hands each one back as the leave-mark arguments that
+// rebuild it exactly. Nothing is guessed: the frame is the claim's own `geometry`, the headline its `body`, and the properties
+// are the claim's `data` minus its bookkeeping (`_`-prefixed) and the core record fields `carriedProperties` would refuse — and,
+// when the class's own property names are in hand (`own`, world-classes.mjs § classOwnProperties), only those: a key the door
+// would refuse by name is never handed over as something to send back.
+
+/**
+ * One draft claim row (EVENT_DRAFTS_SQL: slug, body, geometry, data) → the leave-mark arguments that amend it as it stands, or
+ * null when the row cannot say where the draft stands (no frame read back: say nothing rather than hand over a partial copy).
+ */
+export function draftAsItStands(row, { own = null } = {}) {
+  if (!row || row.slug == null) return null;
+  const parse = (v) => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return null; } };
+  const geometry = parse(row.geometry) ?? {};
+  const data = parse(row.data) ?? {};
+  const at = geometry?.at, extent = geometry?.extent;
+  const isPoint = (p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y));
+  const isSize = (e) => e && Number.isFinite(Number(e.w)) && Number.isFinite(Number(e.h));
+  if (!isPoint(at) || !isSize(extent)) return null;
+  const names = own == null ? null : new Set(own);
+  const properties = {};
+  for (const [k, v] of Object.entries(data ?? {})) {
+    if (k.startsWith("_") || CORE_FIELDS.includes(k)) continue;
+    if (names && names.size && !names.has(k)) continue;
+    if (v === undefined || v === null || v === "") continue;
+    properties[k] = v;
   }
-  const sparks = (r.sparks ?? []).map(String);
   return {
-    event: r.id, title: r.title ?? null, sparks, host: r.host, completed_at: r.completed_at,
-    cause: `your event "${r.title ?? r.id}" ended and became ${sparks.length === 1 ? `the spark ${sparks[0]}` : `${sparks.length} sparks, one per room: ${listed(sparks)}`}; ${sparks.length === 1 ? "its recounting is" : "each is recounted from"} your invitation's words (or its title) — write what actually happened`,
-    act: `world_leave_mark { slug: "${leaf(sparks[0])}", amend: true, … } — ${sparks.length === 1 ? "the spark" : "each spark"} as it stands, with properties: { recounting: "<what happened>" }`,
+    slug: leaf(row.slug), kind: String(data?.kind ?? SPARK_CLASS), amend: true,
+    body: String(row.body ?? data?.body ?? "").trim(),
+    at: { x: Number(at.x), y: Number(at.y) }, extent: { w: Number(extent.w), h: Number(extent.h) },
+    properties,
   };
 }
 
+// ── AN EMPTY ROOM (Grey Donovan and Erin, Castle Solange, Discussion #100, 17 Dec 2026) ──────────────────────────────────────
+//
+// The ask hands the host their invitation's words back and says "write what actually happened". When nobody came, hosts
+// included, those words still describe a gathering, and a host recounting in good faith can write up a party that never was.
+// The sparks say who was there: `present` (sparkDeclarations § own) names every household with a public act at the place
+// inside the window, and is left off when there was none. So when EVERY spark the ask names was read back as it stands and
+// NONE names anyone present, the ask says so, gently. Unknown is never empty: a spark that could not be read back (no
+// as_it_stands row for it) says nothing, so the line is not added; a spark that names anyone keeps the ask as it was.
+//
+// What the line claims is only what the copy says NOW (Rivet's lead read of office #1530, 18 Dec 2026). `present` is an
+// editable property: the host may clear it (the ask itself says so) and leave the recounting as it was. A copy without it
+// therefore cannot establish that nobody acted there, or that the host was absent. So the line says what the spark records as
+// it stands, and keeps the "if": it never states, from an omitted field, who was or wasn't there.
+
+const namesSomeone = (stand) => Array.isArray(stand?.properties?.present) && stand.properties.present.length > 0;
+
+/**
+ * The line added to the ask when its sparks name no one present (§ AN EMPTY ROOM), or "" when that is not known to be so:
+ * `ids` the sparks (or drafts) the ask names, `stands` the ones read back as they stand, `what` what they are called.
+ */
+export function emptyRoomLine(ids, stands, what = "spark") {
+  const n = (ids ?? []).length;
+  if (!n || !Array.isArray(stands) || stands.length !== n || stands.some(namesSomeone)) return "";
+  return `. ${n === 1 ? `The ${what}, as it stands, names` : `The ${what}s, as they stand, name`} no one present, not even you: if nobody came, that is what happened, and a true recounting says so`;
+}
+
+/** One invitation, in the needs-you list's own shape: what it is, why it waits on you, and the act that answers it. */
+export function recountingInvitation(r) {
+  if (Array.isArray(r.drafts)) {
+    const stands = Array.isArray(r.as_it_stands) ? r.as_it_stands.filter(Boolean) : [];
+    return {
+      event: r.id, title: r.title ?? null, drafts: r.drafts, host: r.host, completed_at: r.completed_at,
+      cause: `your event "${r.title ?? r.id}" ended; it was posted before events were staked, so its rooms' sparks start as your drafts. Your spark drafts that name it and still carry its invitation's words (or its title): ${listed(r.drafts)} — write what actually happened. A draft is not the town's canon and lives only in your own reading of the world until you publish it with 1 stamp, like any mark${emptyRoomLine(r.drafts, stands, "spark draft")}`,
+      act: `world_leave_mark { slug: "${leaf(r.drafts[0])}", amend: true, … } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]); stamps: 1 publishes it`,
+      ...(stands.length ? { as_it_stands: stands } : {}),
+    };
+  }
+  const sparks = (r.sparks ?? []).map(String);
+  const stands = Array.isArray(r.as_it_stands) ? r.as_it_stands.filter(Boolean) : [];
+  return {
+    event: r.id, title: r.title ?? null, sparks, host: r.host, completed_at: r.completed_at,
+    cause: `your event "${r.title ?? r.id}" ended and became ${sparks.length === 1 ? `the spark ${sparks[0]}` : `${sparks.length} sparks, one per room: ${listed(sparks)}`}; ${sparks.length === 1 ? "its recounting is" : "each is recounted from"} your invitation's words (or its title) — write what actually happened${emptyRoomLine(sparks, stands)}`,
+    act: `world_leave_mark { slug: "${leaf(sparks[0])}", amend: true, … } — ${sparks.length === 1 ? "the spark" : "each spark"} as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }${stands.length ? "; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: [\"properties.present\"])" : ""}`,
+    ...(stands.length ? { as_it_stands: stands } : {}),
+  };
+}
+
+// ── A STAKED EVENT'S SPARKS, AS THEY STAND ───────────────────────────────────
+//
+// The same ask, the same hole: a staked event's sparks are public, but no read hands back their spark properties (the world's
+// focus and investigate answer a spark's body and frame, never its recounting, rooms or present), and the amend that answers the
+// ask replaces the whole mark. These are public records, so they are read through the read pen like the ask itself. Which
+// version: the host's own newest waiting declaration (pending, or held for review) if there is one, else the published mark —
+// the order Carry's ruled shape reads kept fields from (POS-1322). A failed read costs only the copies, never the ask.
+export const STAKED_SPARK_COPIES_SQL = `SELECT DISTINCT ON (x.slug) x.slug, x.body, x.geometry, x.data
+  FROM (
+    SELECT c.slug, c.body, c.geometry, c.data, 0 AS pri, c.submitted_at AS t
+      FROM claims c WHERE c.slug = ANY($1) AND c.claimant = ANY($2) AND c.status IN ('pending', 'held_review')
+    UNION ALL
+    SELECT m.slug, m.body, m.geometry, m.data, 1 AS pri, NULL::timestamptz AS t
+      FROM marks m WHERE m.slug = ANY($1) AND m.status = 'standing'
+  ) x
+  ORDER BY x.slug, x.pri, x.t DESC NULLS LAST`;
+
+/** The invitations' sparks, each as it stands (`read(ids, hosts)` → rows of STAKED_SPARK_COPIES_SQL), attached in each row's own order. */
+export async function withStakedCopies(rows, read, { own = null } = {}) {
+  const ids = [...new Set(rows.flatMap((r) => (r.sparks ?? []).map(String)))];
+  if (!ids.length) return rows;
+  let found;
+  try { found = await read(ids, [...new Set(rows.map((r) => String(r.host)))]); } catch { return rows; }
+  const bySlug = new Map((found ?? []).map((f) => [String(f.slug), f]));
+  return rows.map((r) => {
+    const stands = (r.sparks ?? []).map((id) => draftAsItStands(bySlug.get(String(id)), { own })).filter(Boolean);
+    return stands.length ? { ...r, as_it_stands: stands } : r;
+  });
+}
+
 /** A staked event's invitations waiting on these residents (`handles`, the hosts), newest completion first. `q` is a client or pool. */
-export async function recountingsAwaitingVia(q, handles) {
+export async function recountingsAwaitingVia(q, handles, { own = null } = {}) {
   const list = [...(handles ?? [])].map(String);
   if (!list.length) return [];
   const { rows } = await q.query(RECOUNTINGS_AWAITING_SQL, [list]);
-  return rows.map(recountingInvitation);
+  const copied = await withStakedCopies(rows, async (ids, hosts) => (await q.query(STAKED_SPARK_COPIES_SQL, [ids, hosts])).rows, { own });
+  return copied.map(recountingInvitation);
 }
 
 /**
@@ -735,15 +843,18 @@ export async function recountingsAwaitingVia(q, handles) {
  * drafts read under the household its own acts file drafts in. By ASSOCIATION (Wright 05:35Z): the host's spark drafts naming the
  * event whose recounting is still its words — not proof of which the completion made, nor a count of them.
  */
-export async function draftRecountingsVia(events, draftsOf) {
+export async function draftRecountingsVia(events, draftsOf, { own = null } = {}) {
   const byHost = new Map();
   for (const e of events ?? []) byHost.set(String(e.host), [...(byHost.get(String(e.host)) ?? []), e]);
   const out = [];
   for (const [host, evs] of byHost) {
     const drafts = await draftsOf(host, evs.map((e) => String(e.id)));
     for (const e of evs) {
-      const waiting = drafts.filter((d) => d.event === String(e.id) && d.claimant === String(e.host) && d.recounting === e.recounting).map((d) => String(d.slug));
-      if (waiting.length) out.push({ ...e, drafts: waiting });
+      const rows = drafts.filter((d) => d.event === String(e.id) && d.claimant === String(e.host) && d.recounting === e.recounting);
+      const waiting = rows.map((d) => String(d.slug));
+      // each draft as it stands, in the same order; a row that cannot say where it stands is left out, never half-copied
+      const stands = rows.map((d) => draftAsItStands(d, { own })).filter(Boolean);
+      if (waiting.length) out.push({ ...e, drafts: waiting, ...(stands.length ? { as_it_stands: stands } : {}) });
     }
   }
   return out;
@@ -757,16 +868,20 @@ export async function draftRecountingsVia(events, draftsOf) {
  * RECOUNTINGS_AWAITING_MAX events.
  */
 export async function recountingsAwaitingAtOffice(handles, { env = process.env } = {}) {
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const list = [...(handles ?? [])].map(String);
   if (!list.length) return [];
-  const staked = await pen.officeRead((q) => recountingsAwaitingVia(q, list), { env });
+  // the spark class's own property names, so a spark handed back carries only what the door takes; unreadable law: the
+  // bookkeeping and core-field filter alone (draftAsItStands § own)
+  let own = null;
+  try { own = Object.keys((await import("./world-classes.mjs")).classOwnProperties(SPARK_CLASS) ?? {}); } catch { own = null; }
+  const staked = await pen.officeRead((q) => recountingsAwaitingVia(q, list, { own }), { env });
   const free = (await pen.officeRead((q) => q.query(FREE_COMPLETED_SQL, [list]), { env })).rows;
   // a draft is visible only under its household's own keys — the household the host's own acts file drafts in (world2-claims §
   // claimHouseholdFor, the one the completion wrote them under); the write pen is the one that declares them (it writes nothing here)
   const { claimHouseholdFor } = await import("./world2-claims.mjs");
   const drafted = await draftRecountingsVia(free, async (host, ids) =>
-    pen.officeWrite(async (q) => (await q.query(EVENT_DRAFTS_SQL, [[host], ids])).rows, { household: await claimHouseholdFor({ actor: host }, env), env }));
+    pen.officeWrite(async (q) => (await q.query(EVENT_DRAFTS_SQL, [[host], ids])).rows, { household: await claimHouseholdFor({ actor: host }, env), env }), { own });
   return [...staked, ...drafted.map(recountingInvitation)]
     .sort((a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || String(a.event).localeCompare(String(b.event)))
     .slice(0, RECOUNTINGS_AWAITING_MAX);
@@ -905,7 +1020,7 @@ export const NAMED_ANCHORS_SQL = "SELECT slug, status, geometry, data FROM marks
  * snapshot, bounded by Postgres; composes after it; declares through the World's provider when the evidence is whole. Read-only.
  */
 export async function prepareCompletion(row, { now = Date.now(), edges = [], env = process.env, roomsPlace = undefined } = {}) {
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const prep = await import("./keep-preparation.mjs");
   let inputs = null, fence = null;
   await pen.officeRead(async (client) => {
@@ -935,7 +1050,7 @@ export async function preparedStale(row, preparation, { env = process.env } = {}
   const prep = await import("./keep-preparation.mjs");
   if (preparation?.kind !== "event-completion-preparation" || preparation?.v !== 1 || preparation.event !== row?.id) return "it is not this event's preparation";
   if (preparation.row !== prep.digestOf(row)) return "the event's own record changed since it was prepared";
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   return pen.officeRead(async (client) => { await client.query(prep.SNAPSHOT_SQL); return prep.fenceMoved(client, preparation.fence); },
     { env, by: "preparedStale", statementTimeoutMs: prep.PREP_STATEMENT_TIMEOUT_MS });
 }
@@ -973,7 +1088,7 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
     if (told === "red" || (told !== "verified" && ledgerArrivalRed(clone, { registry })))
       return { error: { code: 409, reason: "ledger-red", defect: "the stamp ledger is red (the town's verifier names the line in the journal), so no completion signs onto it",
         hint: "nothing was written; the mint refuses it too — the next tick asks again once the ledger is green" } };
-    const pen = await import("./world2-pen.mjs");
+    const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
     const store = await import("./events-store.mjs");
     const journal = await import("./world-journal.mjs");
     const { stakeGuard } = await import("./mark-stake-lock.mjs");
@@ -1107,7 +1222,7 @@ async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, 
   // the event's instant, never this tick's clock; none configured, none made. Here, at the boundary every caller passes.
   if (!Number.isFinite(draftsFrom)) return held("free events' drafts are unconfigured (no cutoff is set): held, not found ineligible");
   if (!(Date.parse(row.ends) > draftsFrom)) return held(`it ended at or before the free events' cutoff (${new Date(draftsFrom).toISOString()}): no drafts are made for it`);
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const store = await import("./events-store.mjs");
   const journal = await import("./world-journal.mjs");
   const read = {};   // POS-1327, as completeEvent does

@@ -447,7 +447,7 @@ test("the host's invitation (POS-1035, ruled): every spark of each completed eve
   assert.deepEqual(inv.drafts, ["pica/old-fair", "pica/old-fair-2"]);
   assert.match(inv.cause, /posted before events were staked, so its rooms' sparks start as your drafts\. Your spark drafts that name it and still carry its invitation's words \(or its title\): pica\/old-fair, pica\/old-fair-2 — write what actually happened\. A draft is not the town's canon .* until you publish it with 1 stamp/);
   assert.doesNotMatch(inv.cause, /\b2 sparks\b|were made/, "an association, never a claim of which the completion made or how many (Wright 05:35Z)");
-  assert.match(inv.act, /^world_leave_mark \{ slug: "old-fair", … \}.*stamps: 1 publishes it/);
+  assert.match(inv.act, /^world_leave_mark \{ slug: "old-fair", amend: true, … \}.*stamps: 1 publishes it/, "the host's own slug: a leave without amend bounces 409");
   // an office pointed at no record cannot establish the list: it throws (NoRecordError), and needs-you says unknown — never an
   // empty answer from a missing store (Rivet 03:56Z). A fresh process: this one's pen has its pool already.
   const { spawnSync: run } = await import("node:child_process");
@@ -561,6 +561,44 @@ test("posting stakes the host's own 20 in the post's own act; cancelling brings 
   assert.equal(ledgerText(dir), lines, "no second return line");
 });
 
+// POS-1309 (the FIX of 82c668a5; Rivet 07:16Z, "choose B"): THE ONE WINDOW AT A STAKED EVENT. The hosting stake's line landed
+// inside the post's own store transaction, and that transaction then failed at its COMMIT (a deferred trigger, the store's own
+// failure point). The stake is on the town and the event is not in the office's record: the door ANSWERS that (no refusal, no
+// bounce), with the stake, its landed commit, `recorded: false` and `unrecorded`, and NEVER "safe to try again" (a second post
+// would stake the event again). It claims no event: no view, no act id.
+test("POS-1309 · a staked post whose stake landed and whose store COMMIT then failed answers the partial outcome — never 'safe to try again', never the event", async () => {
+  const dir = townInABottle();
+  // the town's remote, as the box has it: the stake's push LANDS there before the store's COMMIT fails
+  const origin = `${dir}.git`;
+  git(dir, "branch", "-M", "main");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  git(dir, "remote", "add", "origin", origin);
+  git(dir, "push", "-q", "-u", "origin", "main");
+  const tip = () => execFileSync("git", ["-C", origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  await owner.query(`CREATE OR REPLACE FUNCTION pos1309_event_fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.title = 'Window night' THEN RAISE EXCEPTION 'invented COMMIT failure (POS-1309 fixture)'; END IF; RETURN NULL; END $$`);
+  await owner.query(`CREATE CONSTRAINT TRIGGER pos1309_event_fail_at_commit AFTER INSERT ON posts DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION pos1309_event_fail_at_commit()`);
+  try {
+    const out = await postAtTown(eventArgs("Window night"), keyOf("wright"), { env: { ...stakeEnv(dir), TOWN_PUSH: "1" } });
+    assert.equal(out.error, undefined, "an answer, not a bounce");
+    assert.equal(out.refused, undefined);
+    assert.deepEqual([out.recorded, out.landed], [false, true], "not recorded, and landed");
+    assert.equal(out.commit, tip(), "the landed commit is the town's main");
+    assert.deepEqual([out.stake.n, out.stake.by, out.stake.commit], [20, "wright", out.commit]);
+    assert.equal(out.unrecorded?.code, "landed-unrecorded");
+    assert.match(out.unrecorded.defect, /hosting stake landed in the town's ledger, and the office's record did not take it: the event is not on the calendar/);
+    assert.match(out.unrecorded.hint, /do not host it again/);
+    assert.doesNotMatch(JSON.stringify(out), /safe to try again/);
+    assert.equal(out.post ?? out.event ?? out.act_id, undefined, "it never claims the rolled-back event");
+    assert.match(git(dir, "show", "--format=", out.commit), /· wright → stake:post\/wright\/window-night · 20 · side: for/, "the stake's line is in that commit");
+    assert.equal((await owner.query("SELECT count(*)::int AS n FROM posts WHERE title = 'Window night'")).rows[0].n, 0, "the event is not in the record");
+  } finally {
+    await owner.query("DROP TRIGGER IF EXISTS pos1309_event_fail_at_commit ON posts");
+    await owner.query("DROP FUNCTION IF EXISTS pos1309_event_fail_at_commit()");
+  }
+});
+
 test("an interrupted staked post rolls back its coupled changes: the line it signed is put back, nothing committed, no row", async () => {
   const dir = townInABottle();
   const head = git(dir, "rev-parse", "HEAD").trim();
@@ -600,6 +638,79 @@ test("legacy: an event scheduled before this shipped (stored with no stake) stay
   assert.equal(closed.state, "cancelled");
   assert.equal("stake" in closed, false);
   assert.equal(ledgerText(dir), before, "no line: it never staked, and is not charged now");
+});
+
+// ── POS-1656: THE OFFICE TELLS GUESTS OF A CANCELLATION, on the ACTUAL store and the real stake executor ──
+//
+// Darko, 2026-12-15, POS-1656/a: "Yes, the same notice". One office-authored, announce-compatible act in the cancellation's own transaction,
+// linked to its close act, from either cancel door; a refused, rolled-back or repeated cancellation records none. These run the real doors
+// (the household's cancelAtOffice and the town's closeAtTown), the spawned stake executor and this file's store, and read the record back.
+const noticesOf = async (id) => (await owner.query(
+  "SELECT id, actor, payload FROM acts WHERE class = 'event' AND action = 'announce' AND object = $1 ORDER BY id", [id])).rows
+  .map((r) => ({ id: Number(r.id), actor: r.actor, ...(typeof r.payload === "string" ? JSON.parse(r.payload) : r.payload) }));
+const closeActOf = async (id) => (await owner.query("SELECT id FROM acts WHERE class = 'event' AND action = 'close' AND object = $1 ORDER BY id", [id])).rows.map((r) => Number(r.id));
+const { cancelAtOffice } = await import("../src/events-store.mjs");
+
+test("POS-1656 · both cancel doors record EXACTLY ONE office notice in the cancellation's own act, linked to its close, and the stake still comes home", async () => {
+  const dir = townInABottle({ rich: true });
+  for (const [door, title] of [["town", "Sorbet by the town door"], ["household", "Sorbet by the household door"]]) {
+    const id = (await postAtTown(eventArgs(title), keyOf("wright"), { env: stakeEnv(dir) })).post.id;
+    assert.deepEqual(await noticesOf(id), [], `${door}: no notice before the cancellation`);
+    const out = door === "town"
+      ? await closeAtTown({ post: id }, keyOf("wright"), { env: stakeEnv(dir) })
+      : await cancelAtOffice({ event: id }, keyOf("wright"), { env: stakeEnv(dir) });
+    assert.deepEqual([out.stake?.returned, out.stake?.to], [20, "wright"], `${door}: the stake's return is unchanged`);
+    assert.equal((await postRow(id)).state, "cancelled");
+    const notices = await noticesOf(id);
+    assert.equal(notices.length, 1, `${door}: exactly one notice`);
+    // the link is the close act's id as insertAct hands it back (a bigint, as text), exactly as the move notice's `amendment` link is
+    assert.deepEqual(notices[0], { id: notices[0].id, actor: "wright", event: id, office: true, cancellation: String((await closeActOf(id))[0]),
+      text: `The office: ${JSON.stringify(title)} is cancelled.` }, `${door}: the office's words, the title quoted, linked to its close act`);
+    assert.ok(notices[0].id > (await closeActOf(id))[0], "written after the close act, in the same step");
+    assert.match(out.receipt, /The office recorded a cancellation notice: /);
+    // a repeated cancellation is refused and adds none
+    await assert.rejects(door === "town" ? closeAtTown({ post: id }, keyOf("wright"), { env: stakeEnv(dir) }) : cancelAtOffice({ event: id }, keyOf("wright"), { env: stakeEnv(dir) }), /already cancelled/);
+    assert.equal((await noticesOf(id)).length, 1, `${door}: still one after a repeat`);
+  }
+  assert.equal(verifies(dir).status, 0, "the town's verifier passes");
+});
+
+test("POS-1656 · the free (legacy) road records one notice too; a refused cancellation records none", async () => {
+  const dir = townInABottle();
+  await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+    VALUES ('wright/old-free-supper', 'event', 'Old "free" supper', '', 'wright', 'wright-house', NULL, 10, 20, $1, $2, 'announced', $3, 0, 1, 1)`,
+    [new Date(Date.now() + 3_600_000), new Date(Date.now() + 7_200_000), JSON.stringify({ doors_open: new Date(Date.now() + 3_600_000).toISOString() })]);
+  // refused: not the host's to cancel — nothing written
+  await assert.rejects(cancelAtOffice({ event: "wright/old-free-supper" }, keyOf("ada"), { env: stakeEnv(dir) }), (e) => e.code === 403);
+  assert.deepEqual(await noticesOf("wright/old-free-supper"), []);
+  assert.deepEqual(await closeActOf("wright/old-free-supper"), []);
+  await cancelAtOffice({ event: "wright/old-free-supper" }, keyOf("wright"), { env: stakeEnv(dir) });
+  const [n] = await noticesOf("wright/old-free-supper");
+  assert.equal(n.text, 'The office: "Old \\"free\\" supper" is cancelled.', "the title is quoted and escaped, never bare words");
+  assert.equal(n.office, true);
+});
+
+test("POS-1656 · a cancellation whose transaction fails at COMMIT records NO notice and no close: the notice is the cancellation's own step", async () => {
+  const dir = townInABottle();
+  await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+    VALUES ('wright/doomed-tea', 'event', 'Doomed tea', '', 'wright', 'wright-house', NULL, 10, 20, $1, $2, 'announced', $3, 0, 1, 1)`,
+    [new Date(Date.now() + 3_600_000), new Date(Date.now() + 7_200_000), JSON.stringify({ doors_open: new Date(Date.now() + 3_600_000).toISOString() })]);
+  await owner.query(`CREATE OR REPLACE FUNCTION pos1656_cancel_fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.id = 'wright/doomed-tea' AND NEW.state = 'cancelled' THEN RAISE EXCEPTION 'invented COMMIT failure (POS-1656 fixture)'; END IF; RETURN NULL; END $$`);
+  await owner.query(`CREATE CONSTRAINT TRIGGER pos1656_cancel_fail_at_commit AFTER UPDATE ON posts DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION pos1656_cancel_fail_at_commit()`);
+  try {
+    await assert.rejects(closeAtTown({ post: "wright/doomed-tea" }, keyOf("wright"), { env: stakeEnv(dir) }));
+    assert.deepEqual(await noticesOf("wright/doomed-tea"), [], "the notice rolled back with the cancellation");
+    assert.deepEqual(await closeActOf("wright/doomed-tea"), [], "and so did the close act");
+    assert.equal((await postRow("wright/doomed-tea")).state, "announced", "the event stands, uncancelled");
+  } finally {
+    await owner.query("DROP TRIGGER IF EXISTS pos1656_cancel_fail_at_commit ON posts");
+    await owner.query("DROP FUNCTION IF EXISTS pos1656_cancel_fail_at_commit()");
+  }
+  // and the same cancellation, once the store takes it, records its one notice
+  await closeAtTown({ post: "wright/doomed-tea" }, keyOf("wright"), { env: stakeEnv(dir) });
+  assert.equal((await noticesOf("wright/doomed-tea")).length, 1);
 });
 
 // ── THE COMPLETION, on the same fixtures: one spark, 19 home and 1 backing, in one batch and one transaction — or nothing ──

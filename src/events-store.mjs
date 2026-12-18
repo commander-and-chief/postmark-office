@@ -30,7 +30,10 @@
 // — nothing was written, and nothing was lost" — as a 503, never a degrade
 // (world2-pen.mjs § THE REFUSAL, D2).
 
-import { officeRead, officeWrite, insertAct, PenUnreachableError } from "./world2-pen.mjs";
+import { penFor, insertAct, PenUnreachableError } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.events); // POS-1697: this module's pen borrows say whose they are
+import { LANDED_UNRECORDED, unrecordedOf } from "./stamp-lines.mjs"; // POS-1309: a staked event's landing, the one window
 import { householdKeyFor } from "./world2-claims.mjs";
 import { holdsHand } from "./named-hand.mjs";
 import { sessionKeysVia } from "./household-deriver.mjs";
@@ -60,7 +63,8 @@ import {
   BUDGET_DEFAULT, BUDGET_MAX, FELL_BACK_NO_ECHO, SECRET_BYTES, SECRET_NOTE, HARNESS_REUSED_NOTE,
   refuse, mintEventId, judgeInterval, judgePlaceShape, refuseBareOrigin, placeFromMarkRow, anchorForPlace,
   judgeText, judgeRsvp, judgeRsvpWithdraw, withdrawReceipt, challengeWebhook, harnessPlan, applyPostAct, responseKey, eventView, calendarFrom, slugFromTitle,
-  judgeAnnouncement, announceMax, ANNOUNCE_MAX_ENV, TIME_FIELDS, scheduleNoticeText,
+  judgeAnnouncement, announceMax, ANNOUNCE_MAX_ENV, TIME_FIELDS, scheduleNoticeText, rsvpPreferenceCounts, rsvpPreferenceLine,
+  cancellationNoticeText,
 } from "./events.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -196,6 +200,13 @@ async function rsvpHandles(client, id) {
   const { rows } = await client.query("SELECT handle FROM responses WHERE post = $1 AND kind = $2 AND state = $3 ORDER BY handle", [id, RESPONSE_RSVP, RESPONSE_STANDING]);
   return rows.map((r) => r.handle);
 }
+/** POS-1661: the standing guests' stored RSVP preferences (each RSVP row's own `harness`), the actor's own RSVP left out, counted (events.mjs §
+ *  rsvpPreferenceCounts). The same standing rows the guest list is; no harness row, route or wake history is read. */
+async function rsvpPreferencesOf(client, id, { except = null } = {}) {
+  const { rows } = await client.query("SELECT handle, fields FROM responses WHERE post = $1 AND kind = $2 AND state = $3 ORDER BY handle", [id, RESPONSE_RSVP, RESPONSE_STANDING]);
+  const fieldsOf = (f) => (typeof f === "string" ? JSON.parse(f) : f) ?? {};
+  return rsvpPreferenceCounts(rows.filter((r) => r.handle !== except).map((r) => fieldsOf(r.fields).harness ?? null));
+}
 /**
  * The host's announcements for these events, oldest first: the `announce` acts
  * themselves, `{ act, event, at, text }`. There is no table of them; the act
@@ -286,7 +297,9 @@ async function postEvent(handle, input, { now, env, door, stake = null }) {
   const text = judgeText({ title: input.title, body: input.body }, { bodyField: door === "household" ? "invitation" : "body" });
   const interval = judgeInterval(input, now);
   const shape = refuseBareOrigin(judgePlaceShape(input.place)); // POS-1133: a NEW event at no mark and (0, 0) is refused before any write; amendments are not
-  return write(async (client) => {
+  const pushed = {};
+  return stakeWindow(pushed, { what: "event's hosting stake", again: "host it again", missing: "the event is not on the calendar",
+    stake: stake ? { n: stake.n, by: stake.by } : {} }, () => write(async (client) => {
     const place = await placeFor(client, shape);
     const { rows: held } = await client.query(
       "SELECT id, state, ends FROM posts WHERE id LIKE $1", [`${handle}/%`]);
@@ -301,7 +314,7 @@ async function postEvent(handle, input, { now, env, door, stake = null }) {
     const row = applyPostAct({ posts: new Map(), responses: new Map() },
       { id: actId, action: ACT_POST, actor: handle, object: id, payload, household });
     await insertPost(client, row);
-    const landed = stake ? await stake.land(client) : null;
+    const landed = stake ? await landTracked(pushed, () => stake.land(client)) : null;
     if (landed?.moved) throw refuse(409, "the stamp ledger moved while this stake was landing", "nothing was written and no stamp moved — host it again", { moved: true });
     if (landed?.error) throw refuse(landed.error.code ?? 503, landed.error.defect, landed.error.hint);
     const where = `${place.mark ?? "a point"} (${place.x}, ${place.y}), ${interval.starts} to ${interval.ends}`;
@@ -310,7 +323,43 @@ async function postEvent(handle, input, { now, env, door, stake = null }) {
     return door === "household"
       ? { event: eventView(row, [], now), act_id: actId, ...staked, receipt: `hosted: ${id}, at ${where}`, read: READ_HINT(id) }
       : { post: eventView(row, [], now), act_id: actId, ...staked, receipt: `posted: ${id} (an event), at ${where}`, read: POST_READ_HINT(id) };
-  }, env);
+  }, env));
+}
+
+// ── THE ONE WINDOW, at a staked event's own transaction (POS-1309) ────────────
+//
+// A staked post or cancellation lands its signed line INSIDE the event's store transaction (stamp-lines.mjs § landPlannedVia).
+// Once the push has landed, a failure after it (the landing's own window, or the transaction's COMMIT) leaves the stake on the
+// town and the event's act out of the office's record. The answer says exactly that (Rivet 07:16Z, "choose B"): the act's
+// established partial answer, never a refusal and never "safe to try again" (a second post would stake the event again): the
+// stake with its landed commit, `recorded: false`, `landed`, the window's `unrecorded` block, and what the record does NOT
+// hold. It never claims the rolled-back post or cancellation (ballots-store.mjs § the same, for a ballot stake).
+
+/** Run a stake's landing, keeping its commit the moment the push has landed (or the landing's own window names it). */
+async function landTracked(pushed, land) {
+  let out;
+  try { out = await land(); }
+  catch (e) { if (e?.pen === LANDED_UNRECORDED) pushed.commit = e.commit ?? null; throw e; }
+  if (out?.commit) pushed.commit = out.commit;
+  return out;
+}
+
+/**
+ * The write around a tracked landing: a failure after the push is the one window, answered as the partial outcome. `window`
+ * names it: `what` landed, `again` is the act not to repeat, `missing` is what the office's record does not hold, `stake` the
+ * stake's own fields.
+ */
+async function stakeWindow(pushed, window, run) {
+  try { return await run(); }
+  catch (e) {
+    if (pushed.commit === undefined) throw e;
+    const { what, again, missing, stake } = window;
+    const commit = pushed.commit;
+    const defect = `the ${what} landed in the town's ledger, and the office's record did not take it: ${missing}`;
+    const hint = `do not ${again}: the ledger holds the stake; the operator reconciles the record, and the next stamped write or stamp-lines --sync records its line`;
+    return { stake: { ...stake, commit }, commit, recorded: false, landed: true, unrecorded: unrecordedOf({ commit, defect, hint }),
+      note: `${defect}. Do not ${again}.` };
+  }
 }
 
 /** The id a new event of this host and title would take now (read-only): what a hosting stake's ledger line names before the post is written. */
@@ -434,18 +483,22 @@ async function amendEvent(handle, id, input, { now, env, door }) {
     // RSVPed residents from it with no new service or send here; `office: true` labels it the office's, not the host's words. Its actor is the real
     // amender, and it is written here, not through announceAtOffice, so no one's manual announce permission or cap is borrowed or widened. It is never
     // written by a projector or a rebuild: this is the amendment's own pen.
+    let noticed = "";
     if (changed.some((k) => TIME_FIELDS.includes(k))) {
       const notice = scheduleNoticeText({ title: now_.title, doors_open: now_.doors_open, starts: now_.starts, ends: now_.ends });
       await insertAct(client, actRow({ action: ACT_ANNOUNCE, actor: handle, event: id,
         payload: { event: id, text: notice, office: true, amendment: actId, changed: changed.filter((k) => TIME_FIELDS.includes(k)) }, place, now }));
+      // POS-1661: the receipt says the notice was recorded, and what the guests' stored RSVP preferences are, never that anyone is reached;
+      // an amendment that records no notice (no real time change) says nothing about one
+      noticed = `. The office recorded a schedule-change notice: ${rsvpPreferenceLine(await rsvpPreferencesOf(client, id, { except: handle }), { enabled: earpieceEnabled(env), what: "the notice" })}`;
     }
     const view = eventView(row, await rsvpHandles(client, id), now, await announcementsOf(client, [id]));
     const amended = namesFor(door, changed);
     return door === "household"
       ? { event: view, act_id: actId, amended,
-          receipt: `amended: ${id} (${amended.join(", ")}) — revision ${row.revised}, visible on the calendar as one`, read: READ_HINT(id) }
+          receipt: `amended: ${id} (${amended.join(", ")}) — revision ${row.revised}, visible on the calendar as one${noticed}`, read: READ_HINT(id) }
       : { post: view, act_id: actId, amended,
-          receipt: `amended: ${id} (${amended.join(", ")}) — revision ${row.revised}; only these fields changed, and the act log keeps every revision`, read: POST_READ_HINT(id) };
+          receipt: `amended: ${id} (${amended.join(", ")}) — revision ${row.revised}; only these fields changed, and the act log keeps every revision${noticed}`, read: POST_READ_HINT(id) };
   }, env);
 }
 
@@ -455,7 +508,9 @@ async function amendEvent(handle, id, input, { now, env, door }) {
 // read FOR UPDATE, and one already cancelled or already returned is refused before anything moves. A staked event cannot be
 // cancelled without it (the door routes it through the executor, which holds the town lock and signs).
 async function closeEvent(handle, id, { now, env, door, stakeReturn = null }) {
-  return write(async (client) => {
+  const pushed = {};
+  return stakeWindow(pushed, { what: "cancelled event's stake return", again: "cancel it again", missing: `"${id}" is not recorded as cancelled`,
+    stake: stakeReturn ? { returned: stakeReturn.n, to: stakeReturn.to } : {} }, () => write(async (client) => {
     const prev = await eventRow(client, id, { forUpdate: true });
     if (!prev) throw refuse(404, `no event "${id}"`, "ids are <host>/<slug>, as the calendar names them");
     await mayChange(client, prev, handle);
@@ -473,17 +528,27 @@ async function closeEvent(handle, id, { now, env, door, stakeReturn = null }) {
     const row = applyPostAct({ posts: new Map([[id, prev]]), responses: new Map() },
       { id: actId, action: ACT_CLOSE, actor: handle, object: id, payload, household: prev.household });
     await updatePost(client, row);
-    const landed = staked ? await stakeReturn.land(client) : null;
+    // THE OFFICE TELLS THEM OF A CANCELLATION TOO (POS-1656; Darko, 2026-12-15, POS-1656/a: "Yes, the same notice"). ONE notice, in this same
+    // transaction and linked to its close act, so a refused or rolled-back cancellation leaves none, and a second cancel is refused above before
+    // any act. It is the schedule-change notice's own road (amendEvent, POS-1393): an announce-compatible act marked `office: true`, which the
+    // existing earpiece wakes the RSVPed residents from, with no send here; written here, not through announceAtOffice, so no host's manual
+    // announce permission or cap is borrowed. Written BEFORE a staked event's return lands, so it adds no failure after the stake is on the town.
+    // Never written by a projector or a rebuild: this is the cancellation's own pen, from either door (the staked one through closeStakedEvent).
+    await insertAct(client, actRow({ action: ACT_ANNOUNCE, actor: handle, event: id,
+      payload: { event: id, text: cancellationNoticeText({ title: prev.title }), office: true, cancellation: actId }, place: placeOfRow(prev), now }));
+    // POS-1661's receipt line: the guests' stored RSVP preferences, never a promise that anyone is reached (events.mjs § rsvpPreferenceLine)
+    const noticed = `. The office recorded a cancellation notice: ${rsvpPreferenceLine(await rsvpPreferencesOf(client, id, { except: handle }), { enabled: earpieceEnabled(env), what: "the cancellation" })}`;
+    const landed = staked ? await landTracked(pushed, () => stakeReturn.land(client)) : null;
     if (landed?.moved) throw refuse(409, "the stamp ledger moved while the stake was coming home", "nothing was written and no stamp moved — cancel it again", { moved: true });
     if (landed?.error) throw refuse(landed.error.code ?? 503, landed.error.defect, landed.error.hint);
     const view = eventView(row, await rsvpHandles(client, id), now, await announcementsOf(client, [id]));
     const home = staked ? { stake: { returned: staked.n, to: staked.by, ...(landed?.commit ? { commit: landed.commit } : {}),
       note: `all ${staked.n} stamps came home to ${staked.by} with the cancellation; no spark is made` } } : {};
     return door === "household"
-      ? { event: view, act_id: actId, ...home, receipt: `cancelled: ${id} — it stays on the calendar, marked cancelled, and its id is not reused`, read: READ_HINT(id) }
+      ? { event: view, act_id: actId, ...home, receipt: `cancelled: ${id} — it stays on the calendar, marked cancelled, and its id is not reused${noticed}`, read: READ_HINT(id) }
       : { post: view, act_id: actId, state: STATE_CANCELLED, ...home,
-          receipt: `closed: ${id} — an event closes as cancelled; it stays on the calendar, marked cancelled, and its id is not reused`, read: POST_READ_HINT(id) };
-  }, env);
+          receipt: `closed: ${id} — an event closes as cancelled; it stays on the calendar, marked cancelled, and its id is not reused${noticed}`, read: POST_READ_HINT(id) };
+  }, env));
 }
 
 // ── host, and host with `event` (the amendment) · the household door ────────
@@ -1203,12 +1268,13 @@ export async function announceAtOffice(fields, key, { now = Date.now(), env = pr
       throw refuse(409, `"${id}" already carries ${spoken} announcement${spoken === 1 ? "" : "s"}, the most this office allows`, `the office's ${ANNOUNCE_MAX_ENV} dial is ${max}`);
     const payload = { event: id, text };
     const actId = await insertAct(client, actRow({ action: ACT_ANNOUNCE, actor: handle, event: id, payload, place: placeOfRow(prev), now }));
-    const attending = (await rsvpHandles(client, id)).filter((h) => h !== handle);
+    // POS-1661: the guests' stored RSVP preferences, labelled as preferences, and no promise of delivery (events.mjs § rsvpPreferenceLine)
+    const prefs = await rsvpPreferencesOf(client, id, { except: handle });
     const n = before.length + 1;
     return {
       event: id, handle, act_id: actId,
       announcement: { n, at: new Date(now).toISOString(), text },
-      receipt: `announced on ${id} (announcement ${n}): the earpiece wakes the ${attending.length} resident${attending.length === 1 ? "" : "s"} who RSVPed, each once, outside their wake budget`,
+      receipt: `announced on ${id} (announcement ${n}): ${rsvpPreferenceLine(prefs, { enabled: earpieceEnabled(env), what: "the announcement" })}`,
       read: READ_HINT(id),
     };
   }, env);
