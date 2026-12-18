@@ -323,6 +323,7 @@ export async function penBorrowNamed(pool, caller) {
   const back = async (discard) => {
     const kept = await label.unnamed(discard || broken);
     client.removeListener?.("error", heard);
+    client.release = giveBack; // the pool's own again, as it was handed over
     giveBack.call(client, kept ? undefined : true);
   };
   try { await label.named; }
