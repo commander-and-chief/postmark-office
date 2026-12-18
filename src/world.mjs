@@ -41,12 +41,14 @@ import {
   readAtRef,
   resolvedWorldHousehold,
 } from "./world-branches.mjs";
-import { WORLD_MODULES, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
+import { WORLD_MODULES, isWorldPinStop, worldCommitOf } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
 import { carryForecast } from "./carry-forecast.mjs"; // POS-441: a move carries your household's marks; the door forecasts it
 import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CLASS_VOICE, anchorAt, appendActFlipped, appendJournal, filedPathOfAt, frozenFilingAt, laneFlipped, mirrorLaneAct, pathFor, pinWitnesses, singleLogEnabled } from "./world-journal.mjs"; // POS-5 slice 1: the one append-only log
 // The declared-parent law (postmark#3020) — the word, the predicate and the
 // sentence, minted once and shared with the crossing's write-down.
 import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsideParentBounce } from "./mark-declared-parent.mjs";
+// POS-1196: where a mark is actually filed and which mark encloses it, read the way the crossing reads it.
+import { markFilingSource } from "./mark-filing-source.mjs";
 import { amendmentBeforeRecord, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
 import { amendmentLossAnswer, journalLoss, lossOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
 import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock } from "./world-stake.mjs"; // P3 draft, append-shaped
@@ -4389,11 +4391,15 @@ export function canonForGuards() {
  *
  * THE THREE READS, and none of them is a fold:
  *
- *   1. the mark's frozen filing path, from `WORLD/filing-freeze.json` at main
- *      (`frozenFilingAt` caches by sha, so this is one read per world revision);
- *   2. the parent that path declares — the nearest enclosing directory the
- *      manifest names, stopping BEFORE the world root, because a mark filed
- *      under the root declares the frame and not a parent;
+ *   1. the mark's ACTUAL filing path at main, and
+ *   2. the parent that path declares — the nearest enclosing mark file,
+ *      skipping bare directories, stopping BEFORE the world root, because a
+ *      mark filed under the root declares the frame and not a parent. Both come
+ *      from `mark-filing-source.mjs`, the reader the crossing's write-down and
+ *      its framer use, at one World commit (POS-1196: this door used to read
+ *      only the 2026-08-25 freeze manifest, so a mark filed under another after
+ *      the freeze was admitted here and refused at the crossing, which stopped
+ *      the 2026-11-23 settlement);
  *   3. that parent as the last published fold composed it, out of the SAME
  *      `canon` the move guard and the parcel cap already hold.
  *
@@ -4401,9 +4407,9 @@ export function canonForGuards() {
  * function the enter door adjudicates with and `leavingWhileOccupying` walks
  * with. The office does not own a definition of "inside" and must not grow one.
  *
- * IT ADMITS WHENEVER IT CANNOT ASK. No manifest, no frozen path, a root-level
- * filing, a parent canon does not carry, a parent with no ground, no predicate:
- * all admit. This guard ADDS a refusal to a door that works today, so an
+ * IT ADMITS WHENEVER IT CANNOT ASK. A mark main keeps nowhere (a create), a
+ * root-level filing, a parent canon does not carry, a parent with no ground, no
+ * predicate, a read that fails: all admit. This guard ADDS a refusal to a door that works today, so an
  * unanswerable question must never become a "no" — the opposite of the retired
  * move guard's `dependentsOf`, which returned null-not-empty precisely because a missing file there
  * would silently stop a guard that was already load-bearing.
@@ -4411,11 +4417,12 @@ export function canonForGuards() {
 export async function declaredParentGuard(id, clean, canon = null, repo = WORLD_CLONE, prior = null) {
   try {
     const board = canon ?? canonForGuards();
-    const frozen = frozenFilingAt(repo, String(mainRef(repo)));
-    const markFile = frozen.get(String(id));
-    if (!markFile) return null;                       // no frozen filing → a create, or born after the freeze: geometry decides
-    const parentId = declaredParentIdOf(markFile, idOfMarkFileFrom(frozen));
-    if (!parentId) return null;                       // filed under the root: the frame, not a parent
+    const sha = worldCommitOf(repo, mainRef(repo));   // ONE World commit for the whole lookup
+    if (!sha) return null;                            // could not name main → admit, as on any read failure
+    const filed = markFilingSource(repo, sha).declaredParentOf(String(id));
+    if (!filed) return null;                          // main keeps it nowhere → a create: geometry decides
+    const { parentId } = filed;
+    if (!parentId) return null;                       // filed at its id, or under the root: the frame, not a parent
     const { verbs } = await mods();
     // `prior` is the SAME value the carry forecast is handed two lines up — the
     // journal's word for a mark amended since the last drain, else canon's.
@@ -4992,7 +4999,8 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       // "if marks DECLARE their parent, refuse at that lands outside the parent.
       //  If they DON'T, dont, and parent just gets computed by geometry."
       //
-      // A mark declares its parent by its FROZEN FILING PATH, and `at` is
+      // A mark declares its parent by its FILING PATH (the actual one at main,
+      // read as the crossing reads it: POS-1196), and `at` is
       // absolute (the schema's word, and the owner's). So an amend whose `at`
       // lands outside the mark it is filed inside is a contradiction the office
       // must not resolve on the owner's behalf — the Snug mooring, filed in the
@@ -5005,8 +5013,9 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       // standing at; the sentence names the parent, the point, the ground and
       // the two ways on.
       //
-      // The cost is the retired move guard's, not the fold gate's: one manifest read
-      // (cached by sha), one walk up the path's own directories, and one
+      // The cost is the retired move guard's, not the fold gate's: one tree listing
+      // and the mark's own candidate files (cached by sha), one walk up the path's
+      // own directories, and one
       // point-in-mark test against the last fold's composed parent. No fold, no
       // geometry of our own — `pointWithinMark` is the CLONE'S, the same
       // function the enter door adjudicates with. The 2026-08-22 ruling that
