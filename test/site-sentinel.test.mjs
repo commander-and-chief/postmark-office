@@ -613,9 +613,24 @@ const S_CLIENT = (pem) => `CONNECTED(00000003)\n---\nCertificate chain\n---\nSer
 // newest by number is S50, peeled to `settleSha` — the fixture receipt's world.
 // And the box's three readers for §14–§19 (above): `journal` is journalctl's json lines, `failed` is systemctl's
 // failed-units text, and `cert(host)` is the PEM openssl prints for a host, or an Error it dies with.
+// journalctl answers as journald does (POS-1167 review): `--since @<s>` keeps only lines at or after that second, and
+// `-n <k>` the newest k, in time order. Until then it handed back every line whatever it was asked, so no test could
+// tell how far back the sentinel's read reached.
+const journalAtMs = (l) => { try { return Number(JSON.parse(l).__REALTIME_TIMESTAMP) / 1000; } catch { return NaN; } };
+const stubJournalctl =(journal, args) => {
+  let lines = [...journal].sort((a, b) => journalAtMs(a) - journalAtMs(b));
+  const since = args.indexOf("--since");
+  if (since > -1) {
+    const fromMs = Number(String(args[since + 1]).replace(/^@/, "")) * 1000;
+    lines = lines.filter((l) => !(journalAtMs(l) < fromMs));
+  }
+  const n = args.indexOf("-n");
+  if (n > -1) lines = lines.slice(-Number(args[n + 1]));
+  return lines.map((l) => `${l}\n`).join("");
+};
 const stubExec = ({ siteTip = "sitetip0000", townTip = "towntip0000", relSha = "relsha00000", settleSha = "worldtip0000", journal = GREEN_JOURNAL, failed = "", cert = () => FIXTURE_CERT } = {}) =>
   (_bin, args) => {
-    if (_bin === "journalctl") return journal.map((l) => `${l}\n`).join("");
+    if (_bin === "journalctl") return stubJournalctl(journal, args);
     if (_bin === "systemctl") return failed;
     if (_bin === "openssl") {
       const c = cert(args[args.indexOf("-servername") + 1]);
@@ -2777,7 +2792,13 @@ test("§14/§19 a journal this user cannot see is STALE on both, and so is one j
     assert.match(probeOf(blind, key).reason, /journalctl shows no line of postmark-office\.service at all, so this user cannot see its journal/);
   }
   const quiet = readOfficeJournal("postmark-office.service", nowMs - 25 * MINUTE, { exec: stubExec() });
-  assert.deepEqual([quiet.entries.length, quiet.seen], [1, true], "an old line proves sight: a quiet window is calm");
+  // Until the fake honoured --since (POS-1167 review) this read 1 entry: the August line came back for a November window.
+  assert.deepEqual([quiet.entries.length, quiet.seen], [0, true], "an old line proves sight: a quiet window is calm");
+  // The fake answers as journald does: the window, then the newest line of any age.
+  const old = JOURNAL_LINE(nowMs - 40 * MINUTE, "[office] forty minutes ago"), fresh = JOURNAL_LINE(nowMs - 5 * MINUTE, "[office] five minutes ago");
+  const inWindow = parseJournalJson(stubJournalctl([fresh, old], ["-q", "--since", `@${Math.floor((nowMs - 25 * MINUTE) / 1000)}`]));
+  assert.deepEqual(inWindow.map((e) => e.message), ["[office] five minutes ago"]);
+  assert.deepEqual(parseJournalJson(stubJournalctl([fresh, old], ["-n", "1"])).map((e) => e.message), ["[office] five minutes ago"]);
   const dead = readOfficeJournal("postmark-office.service", nowMs, { exec: () => { throw Object.assign(new Error("spawnSync journalctl ENOENT"), { code: "ENOENT" }); } });
   assert.deepEqual([dead.entries, dead.error], [null, "spawnSync journalctl ENOENT"]);
   assert.deepEqual(parseJournalJson(`${JSON.stringify({ __REALTIME_TIMESTAMP: "1794183242495395", MESSAGE: [104, 105] })}\nnot json\n`), [{ atMs: 1794183242495.395, message: "hi" }], "a MESSAGE of bytes is read as text");
@@ -3091,6 +3112,38 @@ test("§23 a journal this user cannot see is STALE, as for §14 and §19", async
   const blind = await boxTick(boxAt(at21("20:00:00"), nowMs), nowMs, { journal: [] });
   assert.equal(probeOf(blind, "write_bounces")?.verdict, "STALE");
   assert.match(probeOf(blind, "write_bounces").reason, /journalctl shows no line of postmark-office\.service at all, so this user cannot see its journal/);
+});
+
+// THE ONE READ, BOTH HALVES (POS-1167 review, finding 1). The tick asks journalctl once, back to the longer lookback,
+// and splits it: §23 counts the hour, §14 and §19 keep their 25 minutes. With journalctl honouring --since, a bounce,
+// a kill and a trip 40 minutes old tell the halves apart: §23 counts its line, and §14 and §19 do not see theirs. The
+// control moves the same three lines to 10 minutes old, where §14 and §19 do see them, so the fixture can express both.
+const FORTY = (nowMs, agoMin) => [
+  ...GREEN_JOURNAL,
+  LOCK_LINE(nowMs - agoMin * MINUTE, "crossing-exec.mjs", 30011, 1),
+  JOURNAL_LINE(nowMs - agoMin * MINUTE + 1000, KILL_MSG),
+  JOURNAL_LINE(nowMs - agoMin * MINUTE + 2000, "[office] mcp household: the office tripped: error: a fixture's trip"),
+];
+
+test("§23 the read reaches back the hour: a bounce 40 minutes old is counted, as the reason's \"1h\" says", async () => {
+  const nowMs = at21("21:15:00");
+  const t = await boxTick(boxAt(at21("20:00:00"), nowMs), nowMs, { journal: FORTY(nowMs, 40) });
+  assert.equal(probeOf(t, "write_bounces")?.reason, "1 write was turned away by a busy town lock in the last 1h, under the line of 2: crossing-exec.mjs ×1 (20:35:00Z)",
+    "a read that reached back only 25 minutes would say none, and still say \"in the last 1h\"");
+});
+
+test("§14/§19 keep their 25 minutes when the read reaches an hour: a kill and a trip 40 minutes old are not counted", async () => {
+  const nowMs = at21("21:15:00");
+  const config = boxAt(at21("20:00:00"), nowMs);
+  const t = await boxTick(config, nowMs, { journal: FORTY(nowMs, 40) });
+  assert.equal(probeOf(t, "store_health").verdict, "OK", "the kill at 20:35:01Z is outside §14's 25 minutes");
+  assert.match(probeOf(t, "store_health").reason, /no kill in the last 25m/);
+  assert.equal(probeOf(t, "office_tripped").verdict, "OK", "the trip at 20:35:02Z is outside §19's 25 minutes");
+  assert.equal(probeOf(t, "office_tripped").reason, "no door tripped in the last 25m");
+  // the control: the same lines 10 minutes old are seen by both
+  const near = await boxTick(config, nowMs, { journal: FORTY(nowMs, 10) });
+  assert.equal(probeOf(near, "store_health").verdict, "WARN");
+  assert.equal(probeOf(near, "office_tripped").verdict, "WARN");
 });
 
 // ── §21 the acknowledgement ──
