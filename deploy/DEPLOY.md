@@ -1592,6 +1592,25 @@ jq -r '.probes[] | select(.key|test("^(store_health|resident_5xx|cert_|failed_un
 jq -r '.alerting.notes[]?' /srv/postmark-sentinel/status.json
 ```
 
+### Bounced writes (POS-1167)
+
+One more probe in the same tick (`tools/site-sentinel.mjs` §23), on Darko's ruling
+of 2026-12-10 (POS-1536/b): *"Yes, the hourly count … amber at 2 in an hour, red at 5"*.
+It reads the same journal as `store_health` and `office_tripped`, and adds no unit, timer or webhook.
+
+| Probe | Reads | Says |
+|---|---|---|
+| `write_bounces` | The office's journal: `[town-lock] <exec> total=<ms> exit=1` lines whose `total` is at least flock's 30 s wait, over the last hour | **STALE:** 2 or more in the hour. **DOWN:** 5 or more. Fewer are named and not alarmed. Each reason names the exec turned away (a walk is `crossing-exec.mjs`) and when. **STALE** too when the journal cannot be read. |
+
+A line that exited 1 sooner than the wait is an exec that crashed, not a bounce, and isn't counted
+(`office_tripped` may see it). An exec that crashes after its total has passed 30 s is counted as a
+bounce: the line can't tell the two apart, so the probe errs toward an alarm. The line never names what held the lock (the keep tick, the ferry, a
+funding watcher or another write), so the probe doesn't either. Read it after a deploy with:
+
+```sh
+jq -r '.probes[] | select(.key=="write_bounces") | "\(.verdict) \(.reason)"' /srv/postmark-sentinel/status.json
+```
+
 ## The operator dashboards (`/ops/`, hub generated since 2026-08-11)
 
 Seven static surfaces under `/ops/`, all written to `/var/www/postmark-ops/`
