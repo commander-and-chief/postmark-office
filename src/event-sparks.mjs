@@ -28,6 +28,7 @@ import { PUBLIC_ACTS } from "./world-read-v2.mjs";
 import { publicActSql } from "./hearth-public.mjs";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the town's modules are the office's pinned copies
 import { humanHouseOf, speakerFieldsOf } from "./speaker-line.mjs"; // POS-1217: a human's hand is told by the same rule, and presented by the same book, as a conversation's line
+import { needsQuoting } from "./world-pins/tools/marks-fold.mjs"; // POS-1710 (WLD-281): the pinned reader's own text selector, the writer's too (mark-record.mjs § fmtVal)
 
 // ── THE HOSTING STAKE (call 22; Darko 11:00 EST and 17:37:45Z) ───────────────
 //
@@ -123,10 +124,13 @@ export function carriedProperties(klass, properties, own, { spark = klass === SP
 
 /**
  * WHAT ONE RECORD LINE CANNOT CARRY (the WLD-173 Q2 round trip, measured against the World's own reader, marks-fold.mjs §
- * parseRecord, which this office's writer feeds through mark-record.mjs § fmtVal). A string is written bare, so the reader would:
- * cut it at a `#` (its comment), end the field at a newline, read a number-shaped string as a number, and try a `{`/`[`-led string
- * as JSON. A list or object is written as strict JSON and reads back whole — unless a `#` inside it is cut the same way. Returns
- * the reason, or null when the value round-trips. Refused at the door, never written to be lost silently (WLD-41's rule).
+ * parseRecord, which this office's writer feeds through mark-record.mjs § fmtVal). A text the pinned reader's `needsQuoting` names
+ * (a line break, a `#`, edge spaces, or a text that is itself a quoted value the reader decodes) is written as one JSON string and
+ * read back whole (WLD-281, POS-1710), so it is carried, whatever else it looks like. Any other string is written bare, so the
+ * reader would read a number-shaped string as a number and try a `{`/`[`-led string as JSON. A list or object is written as strict
+ * JSON and reads back whole — unless a `#` inside it is cut as a comment. Returns the reason, or null when the value round-trips.
+ * Refused at the door, never written to be lost silently (WLD-41's rule). Until 2026-12-18 a text with a line break, a `#` or edge
+ * spaces was refused here too (LOSS_LINE_BREAK, LOSS_HASH, LOSS_SPACES), because the World's reader could not give it back.
  */
 export const LOSS_LINE_BREAK = "a line break ends the field";
 export const LOSS_HASH = "a # is read as the start of a comment, and everything after it is lost";
@@ -138,6 +142,9 @@ export function recordLoss(v) {
   if (typeof v === "number") return /^-?\d+(\.\d+)?$/.test(String(v)) ? null : `${String(v)} is not read back as the same number`;
   if (typeof v === "boolean") return "a true/false is read back as text";
   if (typeof v === "string") {
+    if (needsQuoting(v)) return null; // written as one JSON string and read back whole (WLD-281; mark-record.mjs § fmtVal)
+    // a text written bare: its losses. The first three cannot fire under WLD-281's reader (needsQuoting names each), and stay as
+    // the bare spelling's own losses, so the guard keeps meeting the reader it is pinned to
     if (/[\r\n]/.test(v)) return LOSS_LINE_BREAK;
     if (v.includes("#")) return LOSS_HASH;
     if (v !== v.trim()) return LOSS_SPACES;
@@ -155,10 +162,11 @@ export function recordLoss(v) {
 }
 
 /**
- * WHAT TO DO ABOUT IT, IN A RESIDENT'S WORDS (POS-1583 part 3). A text's line breaks, its `#` and its outer spaces cannot ride the
- * record's one line today: the World's reader (marks-fold.mjs § parseRecord) cuts a line at its first `#`, ends a field at a line
- * break and trims the value, and the only spellings it decodes (`{…}`, `[…]`) come back as an object or a list, never a text. So
- * keeping a paragraph needs the World's reader to change; until it does, the hint tells a resident plainly what to send instead.
+ * WHAT TO DO ABOUT IT, IN A RESIDENT'S WORDS (POS-1583 part 3). Under the reader this office pins since POS-1710 (WLD-281), a
+ * text's line breaks, its `#` and its outer spaces are written as one JSON string and read back whole, so recordLoss names none of
+ * these three any more and the door never reaches the specific hints below; they stay for the bare spelling's losses, should a
+ * pinned reader ever read them bare again. Until 2026-12-18 the World's reader (marks-fold.mjs § parseRecord) cut a line at its
+ * first `#`, ended a field at a line break and trimmed the value, and this hint told a resident plainly what to send instead.
  * The law puts no cap on a recounting ("No length, age or span cap is ruled beyond the headline's", World LOGOS/classes.md §
  * The spark); this is the store's limit, said as one. `lost` is recordLoss's own reason; any other reason keeps the general hint.
  *

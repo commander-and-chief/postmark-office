@@ -613,17 +613,20 @@ test("an interrupted staked post rolls back its coupled changes: the line it sig
   assert.equal(await liquidOf(dir, "wright"), 25);
 });
 
+// Until 2026-12-18 this test refused a title with a `#` ("Sorbet #2") and an invitation with a line break: POS-1710 (WLD-281) writes
+// those as one JSON string the pinned reader gives back whole, so they survive as the spark's record. It now holds the line with the
+// shapes the record still cannot carry: a number-shaped title and a `{`-led invitation.
 test("a staked event's words are checked BEFORE money moves (Rivet 18:39Z): an invitation or title its spark's record could not carry is refused, plainly, and nothing is written", async () => {
   const dir = townInABottle();
   const before = ledgerText(dir);
-  await assert.rejects(postAtTown({ ...eventArgs("Sorbet #2"), body: "on the counter" }, keyOf("wright"), { env: stakeEnv(dir) }),
-    (e) => e.code === 422 && /title would not survive as its spark's record: a # is read/.test(e.defect));
-  await assert.rejects(postAtTown({ ...eventArgs("Sorbet night"), body: "line one\nline two" }, keyOf("wright"), { env: stakeEnv(dir) }),
+  await assert.rejects(postAtTown({ ...eventArgs("2026"), body: "on the counter" }, keyOf("wright"), { env: stakeEnv(dir) }),
+    (e) => e.code === 422 && /title would not survive as its spark's record: a number-shaped text/.test(e.defect));
+  await assert.rejects(postAtTown({ ...eventArgs("Sorbet night"), body: "{the counter}" }, keyOf("wright"), { env: stakeEnv(dir) }),
     (e) => e.code === 422 && /invitation would not survive/.test(e.defect));
   assert.equal(ledgerText(dir), before, "no stamp moved");
   const posted = await postAtTown(eventArgs("Sorbet evening"), keyOf("wright"), { env: stakeEnv(dir) });
   const { amendAtTown } = await import("../src/events-store.mjs");
-  await assert.rejects(amendAtTown({ post: posted.post.id, title: "Sorbet #3" }, keyOf("wright"), { env: stakeEnv(dir) }),
+  await assert.rejects(amendAtTown({ post: posted.post.id, title: "007" }, keyOf("wright"), { env: stakeEnv(dir) }),
     (e) => e.code === 422 && /title would not survive/.test(e.defect), "an amendment is held to the same line");
 });
 
