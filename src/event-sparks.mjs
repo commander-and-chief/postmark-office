@@ -756,10 +756,15 @@ export function draftAsItStands(row, { own = null } = {}) {
 //
 // The ask hands the host their invitation's words back and says "write what actually happened". When nobody came, hosts
 // included, those words still describe a gathering, and a host recounting in good faith can write up a party that never was.
-// The sparks already say who was there: `present` (sparkDeclarations § own) names every household with a public act at the
-// place inside the window, and is left off when there was none. So when EVERY spark the ask names was read back as it stands
-// and NONE names anyone present, the ask says so, gently. Unknown is never empty: a spark that could not be read back (no
+// The sparks say who was there: `present` (sparkDeclarations § own) names every household with a public act at the place
+// inside the window, and is left off when there was none. So when EVERY spark the ask names was read back as it stands and
+// NONE names anyone present, the ask says so, gently. Unknown is never empty: a spark that could not be read back (no
 // as_it_stands row for it) says nothing, so the line is not added; a spark that names anyone keeps the ask as it was.
+//
+// What the line claims is only what the copy says NOW (Rivet's lead read of office #1530, 18 Dec 2026). `present` is an
+// editable property: the host may clear it (the ask itself says so) and leave the recounting as it was. A copy without it
+// therefore cannot establish that nobody acted there, or that the host was absent. So the line says what the spark records as
+// it stands, and keeps the "if": it never states, from an omitted field, who was or wasn't there.
 
 const namesSomeone = (stand) => Array.isArray(stand?.properties?.present) && stand.properties.present.length > 0;
 
@@ -770,7 +775,7 @@ const namesSomeone = (stand) => Array.isArray(stand?.properties?.present) && sta
 export function emptyRoomLine(ids, stands, what = "spark") {
   const n = (ids ?? []).length;
   if (!n || !Array.isArray(stands) || stands.length !== n || stands.some(namesSomeone)) return "";
-  return `. ${n === 1 ? `The ${what} names` : `The ${what}s name`} no one who was at your event while it ran, not even you (no public act within ${EVENT_PLACE_M} m of its place): if nobody came, that is what happened, and a true recounting says so`;
+  return `. ${n === 1 ? `The ${what}, as it stands, names` : `The ${what}s, as they stand, name`} no one present, not even you: if nobody came, that is what happened, and a true recounting says so`;
 }
 
 /** One invitation, in the needs-you list's own shape: what it is, why it waits on you, and the act that answers it. */

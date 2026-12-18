@@ -169,20 +169,20 @@ test("needs-you's part field names every part a page can walk, recountings_await
 // host whose event nobody attended, hosts included, was handed the invitation's words and asked to "write what actually happened",
 // with nothing to say the room had been empty. The sparks already record who was there (`present`, left off when nobody was); when
 // every spark the ask names was read back and none names anyone, the ask now says so. Unknown is never empty.
-const EMPTY = /no one who was at your event while it ran, not even you \(no public act within 60 m of its place\): if nobody came, that is what happened, and a true recounting says so$/;
+const EMPTY = /, as (it stands|they stand), names? no one present, not even you: if nobody came, that is what happened, and a true recounting says so$/;
 const nobody = (slug) => published(slug, { data: { ...published(slug).data, present: undefined } });
 
 test("AN EMPTY ROOM: a staked event's one spark, read back and naming no one present, gets the gentle line", async () => {
   const [row] = await S.withStakedCopies([stakedRow(["hosty/tea"])], async () => [nobody("hosty/tea")], { own: OWN });
   assert.equal("present" in row.as_it_stands[0].properties, false, "the fixture is an empty room: no present at all");
   const inv = S.recountingInvitation(row);
-  assert.match(inv.cause, /— write what actually happened\. The spark names no one/);
+  assert.match(inv.cause, /— write what actually happened\. The spark, as it stands, names no one present/);
   assert.match(inv.cause, EMPTY);
 });
 
 test("AN EMPTY ROOM: every spark of a many-room event names no one, so the line speaks of them all", async () => {
   const [row] = await S.withStakedCopies([stakedRow(["hosty/tea", "hosty/tea-2"])], async () => [nobody("hosty/tea"), nobody("hosty/tea-2")], { own: OWN });
-  assert.match(S.recountingInvitation(row).cause, /\. The sparks name no one who was at your event/);
+  assert.match(S.recountingInvitation(row).cause, /\. The sparks, as they stand, name no one present/);
 });
 
 test("AN EMPTY ROOM: anyone present, in any spark, and the ask is exactly as it was", async () => {
@@ -205,7 +205,7 @@ test("AN EMPTY ROOM: a free event's drafts get the same line, called what they a
   const empty = draftRow({ data: { ...draftRow().data, present: undefined } });
   const [one] = await S.draftRecountingsVia([EVENT], async () => [empty], { own: OWN });
   const inv = S.recountingInvitation(one);
-  assert.match(inv.cause, /until you publish it with 1 stamp, like any mark\. The spark draft names no one who was at your event/);
+  assert.match(inv.cause, /until you publish it with 1 stamp, like any mark\. The spark draft, as it stands, names no one present/);
   assert.match(inv.cause, EMPTY);
   const [full] = await S.draftRecountingsVia([EVENT], async () => [draftRow()], { own: OWN });
   assert.match(S.recountingInvitation(full).cause, /like any mark$/, "five households were at Stone Soup: no line");
@@ -216,4 +216,18 @@ test("AN EMPTY ROOM: an empty present list reads as nobody, the same as none", (
   assert.notEqual(S.emptyRoomLine(["hosty/tea"], [stand([])]), "");
   assert.notEqual(S.emptyRoomLine(["hosty/tea"], [stand(null)]), "");
   assert.equal(S.emptyRoomLine(["hosty/tea"], [stand(["hh:hartfield"])]), "", "the host's own house acting there counts: the host was there");
+});
+
+// Rivet's lead read of office #1530 (18 Dec 2026): `present` is editable, and the ask itself says it may be cleared. A host who
+// clears it and leaves the recounting as it was has a copy that names no one, though people were there. The line may only say
+// what the copy records now, with its "if": never that nobody acted there, nor that the host was absent. Fails at 1854fbd6.
+test("AN EMPTY ROOM: a copy whose present was cleared is described as it stands, never as proof that nobody came", async () => {
+  const cleared = published("hosty/tea", { data: { ...published("hosty/tea").data, present: undefined } });
+  const [row] = await S.withStakedCopies([stakedRow(["hosty/tea"])], async () => [cleared], { own: OWN });
+  const line = S.emptyRoomLine(row.sparks, row.as_it_stands);
+  assert.match(line, /as it stands/, "it speaks of the copy as it now stands");
+  assert.match(line, /: if nobody came,/, "the claim stays conditional");
+  assert.doesNotMatch(line, /public act|while it ran|was at your event|within \d+ m/, "nothing inferred about who acted there or when");
+  const draft = S.emptyRoomLine(["hosty/tea"], [{ slug: "tea", properties: { recounting: "Tea" } }], "spark draft");
+  assert.doesNotMatch(draft, /public act|while it ran|was at your event/);
 });
