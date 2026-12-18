@@ -18,6 +18,25 @@ export async function storeSettlements(p) {
   return { rows, ...settlementsFrom(lines), settledWindow };
 }
 
+// The printout statuses that put this settlement's own commit on main
+// (world2/tools/settlement-printout.mjs § printSettlement; deploy/settlement-auto.sh
+// § THE PRINTOUT). Only these carry the planner's hold list as this run decided it:
+// `dry` is the rehearsal, and `refused` prints nothing though it says `ran: true`.
+const PRINTED = new Set(["printed", "quiet"]);
+
+// Where a receipt keeps the hold list. Since the printout cutover (POS-365) the
+// receipt writes it under `printout` (deploy/settlement-receipt.mjs); an older
+// receipt kept it under `store`, which is still read for that receipt.
+export function heldListOf(receipt) {
+  const printout = receipt?.printout;
+  if (printout?.ran === true && PRINTED.has(printout.status) && Array.isArray(printout.held_path_collision))
+    return printout.held_path_collision;
+  const store = receipt?.store;
+  if (store?.ran === true && store.rehearsal === false && Array.isArray(store.held_path_collision))
+    return store.held_path_collision;
+  return [];
+}
+
 // Read only the write-down for the newest blessed world. An earlier hold
 // cannot establish what happened when a later settlement tried the filing.
 export async function lockedReceiptFacts(p = null, settled = undefined, publishedSha = null) {
@@ -31,9 +50,7 @@ export async function lockedReceiptFacts(p = null, settled = undefined, publishe
     try {
       const rows = await queryRows(p,
         `SELECT receipt FROM crossing_receipts WHERE status = 'published' AND world_to = $1 ORDER BY id DESC LIMIT 1`, [sha]);
-      const store = rows?.[0] && JSON.parse(rows[0].receipt)?.store;
-      if (store?.ran === true && store.rehearsal === false && Array.isArray(store.held_path_collision))
-        held_path_collision = store.held_path_collision;
+      if (rows?.[0]) held_path_collision = heldListOf(JSON.parse(rows[0].receipt));
     } catch { /* The window is independently recorded, even without a readable write-down. */ }
   }
   return { settled_window, held_path_collision };

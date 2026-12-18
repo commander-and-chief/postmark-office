@@ -311,3 +311,102 @@ test("#4896: both doors and the locked shelf identify the held signature at a cl
     await p.end();
   }
 });
+
+// ── POS-1707: THE HOLD LIST WHERE THE PRINTOUT WRITES IT ─────────────────────
+//
+// Since the printout cutover (POS-365) the settlement receipt keeps the planner's
+// hold list under `receipt.printout` (deploy/settlement-receipt.mjs), and has no
+// `store` block. S238's receipt (crossing_receipts id 144, read on the box on
+// 18 December) is the shape below: its top-level keys and its printout's keys as
+// stored, and its one held entry as stored. The other values are filler.
+// THE FLIP: read only `receipt.store` in locked-receipt-facts.mjs (main before
+// POS-1707), and the door tells beck's household the signature "left after it was
+// ruled, by a withdrawal or by the sweep".
+const S238_HELD = { by: "beck", id: "beck/signed-the-beak", path: "WORLD/marks/little-bird/crumb-7-of-7/signed-the-beak/mark.md",
+  slug: "signed-the-beak", household: "hh:pobblebonk-hall", locked_window: 377, crossing_output: "path-held-by-another-id",
+  held_by_filing_of: "ash-of-the-garden-annexe/signed-the-beak" };
+function s238Receipt(worldTo, printoutStatus = "printed") {
+  return {
+    at: "2026-12-15T18:16:02Z", dry: printoutStatus === "dry", tag: { status: "tagged", tag: "settlement/S238", commit: worldTo, digest: "d".repeat(64) },
+    harm: null, seal: null, class: null, suite: null, detail: "S238 printed", docket: { window: 377, cleared_at: null, by_hand: false, waited_s: 0 },
+    record: { status: "recorded", settlement: 238, commit: worldTo, head_advanced: true }, status: "published", by_hand: false, channels: null,
+    printout: {
+      ran: true, base: { settlement: 237, window: 376, printout_sha: "b".repeat(40), world: "c".repeat(40) }, commit: worldTo, framed: [],
+      status: printoutStatus, window: 377, removed: [], summary: { written: 0, unchanged: 0, removed: 0, reframed: 0 }, written: [], reframed: [],
+      registry: { added: [], removed: [], set: [], reclassed: [] }, snapshot: { id: 1, digest: "e".repeat(64), town_sha: "f".repeat(40) },
+      held_path_collision: [S238_HELD], held_path_collision_count: 1,
+    },
+    registry: null, town_sha: "f".repeat(40), withheld: [], world_to: worldTo, state_log: null, settlement: 238, world_from: "c".repeat(40),
+  };
+}
+
+test("POS-1707: the fixture is S238's stored shape: a printout with its hold list, no `store`, no `rehearsal`", () => {
+  const r = s238Receipt("a".repeat(40));
+  // The keys as read on the box, in the order they were read.
+  assert.deepEqual(Object.keys(r).sort(), ["at", "dry", "tag", "harm", "seal", "class", "suite", "detail", "docket", "record", "status",
+    "by_hand", "channels", "printout", "registry", "town_sha", "withheld", "world_to", "state_log", "settlement", "world_from"].sort());
+  assert.deepEqual(Object.keys(r.printout).sort(), ["ran", "base", "commit", "framed", "status", "window", "removed", "summary", "written",
+    "reframed", "registry", "snapshot", "held_path_collision", "held_path_collision_count"].sort());
+});
+
+test("POS-1707: the hold list is read from the printout that printed, and from an older receipt's store; never from a rehearsal or a refusal", async () => {
+  const { heldListOf } = await import("../src/locked-receipt-facts.mjs");
+  const w = "a".repeat(40);
+  assert.deepEqual(heldListOf(s238Receipt(w)), [S238_HELD], "S238's printout: the held entry is found");
+  assert.deepEqual(heldListOf(s238Receipt(w, "quiet")), [S238_HELD], "a quiet printout (every change held) still commits and still holds");
+  assert.deepEqual(heldListOf(s238Receipt(w, "dry")), [], "a dry printout is the rehearsal: it decided nothing");
+  const refused = s238Receipt(w, "refused");
+  // Synthetic: the receipt writer carries no list on a refusal. It shows `ran: true` alone is not the printout's success test.
+  assert.deepEqual(heldListOf(refused), [], "a refused printout says ran: true and printed nothing");
+  assert.deepEqual(heldListOf({ printout: { ran: false, reason: "the crossing ended before its printout" } }), []);
+  const old = { status: "published", store: { ran: true, rehearsal: false, held_path_collision: [S238_HELD] } };
+  assert.deepEqual(heldListOf(old), [S238_HELD], "an older receipt's store is still read");
+  assert.deepEqual(heldListOf({ store: { ...old.store, rehearsal: true } }), [], "an older rehearsal is still not");
+  assert.deepEqual(heldListOf(null), []);
+});
+
+test("POS-1707: with S238's printout receipt, both doors and the locked shelf say the held signature was kept for a later settlement", { skip }, async () => {
+  const held = S238_HELD.id;
+  settle(238, { add: [S238_HELD.held_by_filing_of] });
+  await owner(async (c) => {
+    await settleRows(c);
+    await c.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES (377, '2026-12-15T06:00Z', '2026-12-15T18:00Z', 'closed')");
+    await c.query("INSERT INTO claims (window_id, slug, class, claimant, status, decided_at) VALUES (377, $1, 'mark', 'beck', 'locked', now())", [held]);
+    await c.query("UPDATE settlements SET window_id = 377 WHERE number = 238");
+  });
+  const { default: pg } = await import("pg");
+  const { __setPoolForTest: claimsPool } = await import("../src/world2-claims.mjs");
+  const { __setPoolForTest: actsPool } = await import("../src/world2-acts.mjs");
+  const { lockedReceiptFacts } = await import("../src/locked-receipt-facts.mjs");
+  const { lockedRowsFrom } = await import("../src/claim-effects.mjs");
+  const { recordReceipt } = await import("../src/crossing-receipts.mjs");
+  const saved = { WORLD2_PG: process.env.WORLD2_PG, WORLD2_PG_URL: process.env.WORLD2_PG_URL };
+  const p = new pg.Pool({ connectionString: store.url("office_api") });
+  const worldTo = git("rev-parse", "settlement/S238^{commit}").trim();
+  const kept = `locked at candle 377 and kept for a later settlement: the filing already belongs to ${S238_HELD.held_by_filing_of}`;
+  try {
+    Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api") });
+    claimsPool(p);
+    actsPool(p);
+    // The control: the same receipt as a rehearsal decides nothing, and the closed-candle sentence stands.
+    await recordReceipt(JSON.stringify(s238Receipt(worldTo, "dry")));
+    const rehearsed = await readMarkReceipt(held, { repo: world });
+    assert.equal(rehearsed.cause, null);
+    assert.match(rehearsed.says, /by a withdrawal or by the sweep/);
+
+    await recordReceipt(JSON.stringify(s238Receipt(worldTo)));
+    const one = await readMarkReceipt(held, { repo: world });
+    assert.equal(one.status, "locked");
+    assert.equal(one.cause, "held-path-collision");
+    assert.equal(one.says, kept);
+    assert.doesNotMatch(one.says, /by a withdrawal or by the sweep/);
+    assert.equal((await twinReceipt(p, held, { standing: true })).says, kept);
+    const event = { kind: "claim-locked", yours: true, mark: held, window: 377 };
+    assert.equal(lockedRowsFrom([event], new Set(), await lockedReceiptFacts(p))[0].says, kept);
+  } finally {
+    claimsPool(null);
+    actsPool(null);
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    await p.end();
+  }
+});
