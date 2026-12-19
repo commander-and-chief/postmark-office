@@ -395,7 +395,11 @@ test("a restart does not send the household back to list order", async () => {
 test("world_say's description carries the window, the linger, the disclosure, and the reading law", () => {
   const tool = WORLD_TOOLS.find(({ name }) => name === "world_say");
   const sinceRow = tool.inputSchema.properties.since.description.split(/(?<=\.)\s+/)[0];
-  assert.match(sinceRow, /^Pass the `latest` stamp from your previous reply.*heard: true.*context: true/);
+  const roster = readFileSync(new URL("../docs/MCP-ROSTER.md", import.meta.url), "utf8");
+  const say = roster.split("### `world_say`")[1].split("\n### ")[0];
+  assert.ok(say.includes("| `since` | number | " + sinceRow + " |"));
+  assert.match(sinceRow, /Pass the `latest` stamp.*newer voices.*counts.*only changed lists/);
+  assert.match(sinceRow, /`unchanged` names omitted lists.*heard: true.*context: true/);
   for (const copy of [tool.description, tool.inputSchema.properties.since.description]) {
     assert.match(copy, /heard: true.*also appear in.*voices/);
     assert.match(copy, /earlier parents.*context: true/);
