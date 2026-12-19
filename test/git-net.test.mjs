@@ -30,7 +30,9 @@ const SLACK_MS = 8_000; // node start-up and git's own local work, on a loaded r
 // ── THE GITHUB THAT NEVER ANSWERS ───────────────────────────────────────────
 const sockets = new Set();
 let accepted = 0;
-const silent = createServer((s) => { accepted++; sockets.add(s); s.on("error", () => {}); s.on("close", () => sockets.delete(s)); });
+// it reads (and drops) what it is sent, so a client's going away reaches it as EOF and its socket closes: a paused socket never
+// reads the EOF, never closes, and would make every client look alive
+const silent = createServer((s) => { accepted++; sockets.add(s); s.on("error", () => {}); s.on("close", () => sockets.delete(s)); s.resume(); });
 await new Promise((res) => silent.listen(0, "127.0.0.1", res));
 const PORT = silent.address().port;
 const HTTPS = `https://127.0.0.1:${PORT}/postmark.git`;
